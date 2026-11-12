@@ -63,6 +63,7 @@ class Settings(BaseSettings):
     meta_page_access_token: str = Field("", alias="META_PAGE_ACCESS_TOKEN")
     meta_verify_token: str = Field("", alias="META_VERIFY_TOKEN")
     meta_app_secret: str = Field("", alias="META_APP_SECRET")
+    meta_dm_contas_extras: str = Field("", alias="META_DM_CONTAS_EXTRAS")   # ids de página/IG separados por vírgula, além dos acima
     telegram_bot_token: str = Field("", alias="TELEGRAM_BOT_TOKEN")
     telegram_webhook_secret: str = Field("", alias="TELEGRAM_WEBHOOK_SECRET")
     imap_host: str = Field("", alias="IMAP_HOST")

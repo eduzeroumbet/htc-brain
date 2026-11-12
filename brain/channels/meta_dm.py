@@ -26,11 +26,26 @@ def verify_signature(body: bytes, signature_header: str | None) -> bool:
     return hmac.compare_digest(digest, signature_header.split("=", 1)[1])
 
 
+def _contas_do_brain() -> set[str]:
+    """Páginas/contas IG cujos eventos o brain processa. O app Meta também está assinado em páginas de outros negócios."""
+    s = get_settings()
+    ids = [s.meta_page_id, s.meta_ig_account_id, getattr(s, "meta_official_page_id", ""),  # oficial: só se vier a existir no settings
+           *s.meta_dm_contas_extras.split(",")]
+    return {str(i).strip() for i in ids if i and str(i).strip()}
+
+
 async def handle_webhook(payload: dict[str, Any]) -> int:
     n = 0
     obj = payload.get("object")  # "page" (Messenger) ou "instagram"
     channel = "instagram" if obj == "instagram" else "messenger"
-    for entry in payload.get("entry", []):
+    contas = _contas_do_brain()  # vazio = nenhuma configurada → aceita tudo
+    entries = payload.get("entry", [])
+    ignoradas = 0
+    for entry in entries:
+        if contas and str(entry.get("id", "")) not in contas:
+            log.info("meta_webhook_outra_conta", entry_id=entry.get("id"), object=obj)
+            ignoradas += 1
+            continue
         # "standby": a página tem outro app como receptor primário (ex.: Caixa de Entrada do Business Suite) — tratamos igual.
         for ev in [*entry.get("messaging", []), *entry.get("standby", [])]:
             msg = ev.get("message")
@@ -48,7 +63,7 @@ async def handle_webhook(payload: dict[str, Any]) -> int:
                 "message_id": msg.get("mid"),
             })
             n += 1
-    if n == 0:
+    if n == 0 and not (entries and ignoradas == len(entries)):
         import json as _json
         log.warning("meta_webhook_unhandled", payload=_json.dumps(payload)[:1500])
     return n
