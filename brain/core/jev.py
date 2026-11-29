@@ -10,9 +10,8 @@ Onde a máquina usa Jev (o "if" difuso de cada fluxo):
   - classify_supplier_reply()  operacional: e-mail do fornecedor = confirmado/recusado/pergunta
   - sentiment()         concierge/atendimento: sentimento e risco de churn
 
-Endpoint: POST https://jevtypesafeai.com/api/v1/decide (key jv_live_...) ou https://api.typesafe.ai/v1/systemone (key oficial).
+Endpoint: POST https://api.typesafe.ai/v1/systemone (API pública do TypeSafe; JEV_MODEL padrão jev-latest).
 Toda chamada tem fallback: se Jev estiver indisponível, devolve None e o chamador segue com a regra/LLM local.
-Pinar o modelo em produção (JEV_MODEL=jev-1.13.0) para os limiares não mudarem.
 """
 from __future__ import annotations
 
@@ -25,16 +24,18 @@ import structlog
 
 log = structlog.get_logger(__name__)
 
-JEV_URL = os.getenv("JEV_API_URL", "https://jevtypesafeai.com/api/v1/decide")
+JEV_URL = os.getenv("JEV_API_URL", "https://api.typesafe.ai/v1/systemone")
 JEV_KEY = os.getenv("JEV_API_KEY", "")
 JEV_MODEL = os.getenv("JEV_MODEL", "jev-latest")
-TIMEOUT = float(os.getenv("JEV_TIMEOUT_S", "3"))
+TIMEOUT = float(os.getenv("JEV_TIMEOUT_S", "8"))
 
 
 @dataclass
 class JevAnswer:
     answers: dict[str, Any]
     cost_usd: float = 0.0
+    input_tokens: int = 0
+    output_tokens: int = 0
 
     def choice(self, name: str, default: str | None = None) -> str | None:
         a = self.answers.get(name) or {}
@@ -66,7 +67,9 @@ async def decide(state: Any, questions: dict[str, dict[str, Any]], *, model: str
                 log.warning("jev_error", status=r.status_code, body=r.text[:200])
                 return None
             data = r.json()
-            return JevAnswer(answers=data.get("answers", {}), cost_usd=float((data.get("usage") or {}).get("cost_usd", 0) or 0))
+            usage = data.get("usage") or {}
+            return JevAnswer(answers=data.get("answers", {}), cost_usd=float(usage.get("cost_usd", 0) or 0),
+                             input_tokens=int(usage.get("input_tokens", 0) or 0), output_tokens=int(usage.get("output_tokens", 0) or 0))
     except Exception as exc:  # noqa: BLE001
         log.warning("jev_unavailable", error=str(exc))
         return None
