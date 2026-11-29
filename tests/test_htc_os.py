@@ -83,6 +83,8 @@ class FakeDB:
                    "next_attempt_at": self.relogio(), "locked_until": None, "sent_at": None}
             self.outbox.append(row)
             return {"id": row["id"]}
+        if s.startswith("SELECT 1 AS ok FROM htc_os_outbox WHERE event_id = $1"):
+            return {"ok": 1} if any(r["event_id"] == a[0] for r in self.outbox) else None
         if s.startswith("SELECT fingerprint FROM htc_os_outbox"):
             rows = [r for r in self.outbox if r["external_id"] == a[0] and r["event_type"] == "lead"]
             return {"fingerprint": rows[-1]["fingerprint"]} if rows else None
@@ -135,6 +137,12 @@ class FakeDB:
             r.update(status=a[1], attempts=a[2], last_error=a[3], next_attempt_at=a[4], locked_until=None)
         elif s.startswith("UPDATE htc_os_replies SET status"):
             self.replies[a[0]].update(status=a[1], message_id=a[2], last_error=a[3])
+        elif s.startswith("INSERT INTO leads (channel, channel_user_id, ad_referral)"):   # COALESCE: a primeira fica
+            lead = next((x for x in self.leads.values() if x["channel"] == a[0] and x["channel_user_id"] == a[1]), None)
+            if lead is None:
+                lead = self.add_lead({"id": f"L{len(self.leads) + 1}", "channel": a[0], "channel_user_id": a[1], "ad_referral": None})
+            lead["ad_referral"] = lead.get("ad_referral") or json.loads(json.dumps(a[2]))
+            return "INSERT 0 1"
         else:
             raise AssertionError(f"SQL inesperado (execute): {s[:100]}")
         return "UPDATE 1"
@@ -256,15 +264,17 @@ async def test_contrato_do_json_enviado(ctx: dict[str, Any], token: str) -> None
         assert r.headers["Content-Type"] == "application/json"
     lead_ev, msg = ctx["painel"].corpos()
     assert lead_ev["event"] == "lead" and msg["event"] == "message"
+    assert lead_ev["source"] == "meta_ads" and msg["source"] == "huda"   # ctwa com ad_id: o lead veio de anúncio
     for ev in (lead_ev, msg):
         assert set(ev) == CHAVES                      # sem "handoff" fora de handoff/human_request
         assert set(ev["travel"]) == VIAGEM
-        assert ev["source"] == "huda" and ev["channel"] == "whatsapp"
+        assert ev["channel"] == "whatsapp"
         assert ev["external_id"] == f"whatsapp:{WA}"
         assert ev["phone"] == f"+{WA}" and ev["country"] == "AE" and ev["market"] == "BR"
         assert ev["name"] == "Ana" and ev["email"] == "ana@example.com" and ev["language"] == "pt" and ev["stage"] == "qualifying"
         assert ev["at"] == "2026-11-29T09:00:00Z"
-        assert ev["referral"] == {"source_id": "s1", "ad_id": "a1", "headline": "Dubai", "ctwa_clid": "c1"}
+        assert ev["referral"] == {"source_id": "s1", "ad_id": "a1", "headline": "Dubai", "ctwa_clid": "c1", "source_type": None,
+                                  "source_url": None}
         assert ev["utm"] == {"utm_source": "meta"}
         assert len(ev["summary"]) == 1500
     assert lead_ev["event_id"] != msg["event_id"]

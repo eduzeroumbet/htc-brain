@@ -4,7 +4,8 @@ Evento inbound padrão (publicado em bus.INBOUND):
 {
   "channel": "whatsapp|instagram|messenger|telegram|email|webchat",
   "channel_user_id": "...", "display_name": "...", "phone": "...", "email": "...",
-  "text": "...", "media_url": "...", "message_id": "...", "market_code": "BR" (opcional, ex.: webchat por idioma do site)
+  "text": "...", "media_url": "...", "message_id": "...", "market_code": "BR" (opcional, ex.: webchat por idioma do site),
+  "referral": {"source_type": "ad", "source_id", "ad_id", "headline", ...} (opcional: mensagem vinda de anúncio da Meta)
 }
 
 Evento outbound: "purpose": "marketing" para follow-up, campanha e template promocional (exige "lead_id");

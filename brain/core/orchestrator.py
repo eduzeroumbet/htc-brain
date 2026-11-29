@@ -133,10 +133,22 @@ async def _transbordo(event: dict[str, Any], lead: dict[str, Any] | None, triage
     return await _abrir_transbordos(str(conv["id"]), str(lead["id"]), deteccoes)
 
 
+async def _gravar_referral(event: dict[str, Any]) -> None:
+    """Primeira mensagem vinda de anúncio (Click to WhatsApp, referral do IG/Messenger) → leads.ad_referral, sem sobrescrever.
+    Falha aqui só vira log: o atendimento segue."""
+    try:
+        await db.gravar_referral_anuncio(event["channel"], event["channel_user_id"], event["referral"])
+        log.info("lead_ad_referral", channel=event["channel"], ad_id=event["referral"].get("ad_id"))
+    except Exception as exc:  # noqa: BLE001
+        log.error("lead_ad_referral_failed", error=f"{type(exc).__name__}: {exc}"[:300])
+
+
 async def handle_inbound(event: dict[str, Any]) -> None:
     router = registry.get("escalation_router")
     consultant = registry.get("consultant")
     lead = await db.fetchrow("SELECT * FROM leads WHERE channel = $1 AND channel_user_id = $2", event["channel"], event["channel_user_id"])
+    if event.get("referral") and not (lead or {}).get("ad_referral"):
+        await _gravar_referral(event)
     if await _handle_consent(event, lead):
         return
     triage = await router.triage(event, lead)  # type: ignore[attr-defined]

@@ -31,6 +31,16 @@ def _restricted(errors: Any) -> bool:
     return delivery_failures.COUNTRY_RESTRICTED in delivery_failures.extract_error_codes({"errors": errors})
 
 
+def referral_de_anuncio(msg: dict[str, Any]) -> dict[str, Any] | None:
+    """Click to WhatsApp: messages[].referral com source_type "ad" → origem de anúncio do lead (leads.ad_referral)."""
+    r = msg.get("referral")
+    if not isinstance(r, dict) or str(r.get("source_type") or "").lower() != "ad":
+        return None
+    out = {"source_type": "ad", "source_id": r.get("source_id"), "ad_id": r.get("source_id"), "source_url": r.get("source_url"),
+           "headline": r.get("headline"), "ctwa_clid": r.get("ctwa_clid")}
+    return {k: v for k, v in out.items() if v}
+
+
 async def handle_webhook(payload: dict[str, Any]) -> int:
     """Normaliza e publica cada mensagem recebida. Retorna quantas publicou."""
     n = 0
@@ -67,10 +77,14 @@ async def handle_webhook(payload: dict[str, Any]) -> int:
                     text = f"[location] {msg['location'].get('latitude')},{msg['location'].get('longitude')}"
                 else:
                     text = f"[{t}]"
-                await bus.publish(bus.INBOUND, {
+                inbound = {
                     "channel": "whatsapp", "channel_user_id": msg["from"], "display_name": contacts.get(msg["from"]),
                     "phone": f"+{msg['from']}", "text": text, "media_url": media, "message_id": msg.get("id"),
-                })
+                }
+                referral = referral_de_anuncio(msg)
+                if referral:
+                    inbound["referral"] = referral
+                await bus.publish(bus.INBOUND, inbound)
                 n += 1
             for status in value.get("statuses", []):
                 if status.get("status") == "failed" and _restricted(status.get("errors")):

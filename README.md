@@ -86,6 +86,25 @@ Webhooks a registrar (todos em `https://SEU_DOMINIO`):
 | Webchat | `/webhooks/webchat` | widget em `brain/channels/webchat.py` (snippet no início do arquivo); exige assinatura HMAC feita pelo servidor do site (`WEBCHAT_SIGNING_SECRET`) e tem limite por IP e por sessão (`WEBCHAT_RATE_LIMIT_*`) |
 | E-mail | polling IMAP a cada 60 s | `.env` (`IMAP_*`, `SMTP_*`) |
 
+### Origem de anúncio (Meta) → HTC OS
+
+- **Click to WhatsApp / Instagram / Messenger:** o `referral` da primeira mensagem vinda de anúncio fica em `leads.ad_referral`
+  (migração `015_lead_ad_referral.sql`; as seguintes não sobrescrevem). O evento `lead` vai ao HTC OS com `source: "meta_ads"`,
+  `referral.ad_id` (= `source_id` quando `source_type` é `ad`) e o `channel` real. No Messenger/Instagram, assine também o campo
+  **`messaging_referrals`** da página (Meta for Developers → app → Webhooks → Page/Instagram) para receber o clique no anúncio
+  em conversa já aberta.
+- **Lead Ads (formulário):** no app da Meta, Webhooks → objeto **Page** → assine o campo **`leadgen`**, com a mesma URL
+  `/webhooks/meta` e o mesmo `META_VERIFY_TOKEN`. A página precisa ter o app instalado com o campo
+  (`POST /{page_id}/subscribed_apps?subscribed_fields=leadgen,messages,...` com o token da página — inclua os campos que já
+  estão assinados, senão eles saem). O `META_PAGE_ACCESS_TOKEN` precisa das permissões `leads_retrieval`,
+  `pages_manage_metadata`, `pages_show_list` e `pages_read_engagement` (e, se a página estiver num Business Manager, o usuário do
+  token com acesso a leads em *Configurações do negócio → Integrações → Acesso a leads*). O brain busca
+  `GET /{leadgen_id}?fields=created_time,ad_id,adgroup_id,campaign_id,form_id,field_data` e manda ao HTC OS um evento `lead`
+  com `source: "meta_ads"`, `channel: "form"`, `event_id: "leadgen:{id}"`, `external_id: "form:{leadgen_id}"`. Idempotente
+  (reentrega da Meta não consulta a Graph de novo). Nenhuma mensagem é enviada ao cliente. Erro da Graph aparece no log como
+  `meta_leadgen_fetch_failed` (status, código e `fbtrace_id`, sem token). Teste no
+  [Lead Ads Testing Tool](https://developers.facebook.com/tools/lead-ads-testing). Só funciona com `HTC_OS_URL` preenchido.
+
 ## Como a máquina pensa
 
 1. Toda mensagem vira um evento em Redis Streams (`inbound`).
