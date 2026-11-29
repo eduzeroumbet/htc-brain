@@ -18,6 +18,27 @@ from brain.tools import call_tool, catalog, crm, handoff, knowledge, names, paym
 log = structlog.get_logger(__name__)
 
 WAIT_NOTICE = "Recebi sua mensagem e já estou verificando. Volto em instantes."
+# aviso de espera e mensagem-ponte de falha no idioma do cliente (sem travessão)
+WAIT_NOTICES = {
+    "pt": WAIT_NOTICE,
+    "en": "Got your message, I'm checking this now and will be right back.",
+    "ar": "وصلتني رسالتك، أتحقق من ذلك الآن وأعود إليك خلال لحظات.",
+    "ru": "Получила ваше сообщение, уже уточняю и скоро вернусь с ответом.",
+    "de": "Ihre Nachricht ist angekommen, ich prüfe das gerade und melde mich gleich.",
+    "hi": "Aapka sandesh mil gaya, main abhi dekh rahi hoon aur thodi der mein jawab deti hoon.",
+}
+FAILURE_BRIDGES = {
+    "pt": "Vou pedir para a equipe de Dubai te responder pessoalmente, já já alguém fala com você.",
+    "en": "I'm asking our Dubai team to reply to you personally, someone will be with you very shortly.",
+    "ar": "سأطلب من فريقنا في دبي الرد عليك شخصياً، سيتواصل معك أحدهم قريباً جداً.",
+    "ru": "Я попрошу нашу команду в Дубае ответить вам лично, с вами свяжутся в ближайшее время.",
+    "de": "Ich bitte unser Team in Dubai, Ihnen persönlich zu antworten, gleich meldet sich jemand bei Ihnen.",
+    "hi": "Main Dubai team se kehti hoon ki aapko personally jawab dein, koi bahut jald aapse baat karega.",
+}
+
+
+def _lang(event: dict, lead: dict) -> str:
+    return ((event.get("language") or lead.get("language") or "pt").split("-")[0]).lower()
 RETRY_DELAYS_S = (120, 600)   # falha do agente: nova tentativa da mesma mensagem em 2 min (retry=1) e 10 min (retry=2)
 _tarefas: set[asyncio.Task] = set()
 
@@ -158,10 +179,10 @@ class ConsultantAgent(BaseAgent):
         log.warning("consultant_failed_retry", retry=retry, lead=lead_id[:8], status=result.status, error=(result.error or "")[:200])
         if retry < len(RETRY_DELAYS_S):
             if not retry:
-                notice = fill_agency_placeholders(WAIT_NOTICE)
+                notice = fill_agency_placeholders(WAIT_NOTICES.get(_lang(event, lead), WAIT_NOTICES["en"]))
                 last_out = await db.fetchrow("SELECT body FROM messages WHERE conversation_id = $1 AND direction = 'out' "
                                              "ORDER BY created_at DESC LIMIT 1", conv_id)
-                if (last_out or {}).get("body") != notice:
+                if (last_out or {}).get("body") not in set(WAIT_NOTICES.values()):
                     await self._send(event, lead, conv, notice, result)
             self._schedule_retry(event, retry + 1)
             return
@@ -173,7 +194,7 @@ class ConsultantAgent(BaseAgent):
                 "suggested_action": "Responder o cliente pessoalmente e pedir ao SysOps para verificar o agente."})
         except Exception as exc:  # noqa: BLE001 — a mensagem-ponte sai mesmo assim
             log.error("consultant_failure_handoff_failed", lead=lead_id[:8], error=f"{type(exc).__name__}: {exc}"[:300])
-        bridge = (trig.get("ai_reply_before_handoff") or "").strip()
+        bridge = FAILURE_BRIDGES.get(_lang(event, lead)) or FAILURE_BRIDGES["en"] if trig is not None else ""
         if bridge:
             await self._send(event, lead, conv, bridge, result)
 
