@@ -75,7 +75,7 @@ for a in set(budgets) - roster:
     err(f"orçamento para agente inexistente: {a}")
 
 print("4. segredos")
-SECRET_RX = re.compile(r"(jv_live_[A-Za-z0-9]{8,}|sk-ant-[A-Za-z0-9_-]{12,}|sk_live_[A-Za-z0-9]{12,}|EAA[A-Za-z0-9]{40,}|\b\d{3,4}:AA[A-Za-z0-9_-]{30,}|(password|senha|passwd)\s*[:=]\s*['\"]?(?!troque|s\.|settings|os\.|\$|\{|get_|None|<)[A-Za-z0-9!@#%^&*()_+=.,-]{8,})", re.I)
+SECRET_RX = re.compile(r"(jv_live_[A-Za-z0-9]{8,}|apikey_[A-Za-z0-9_-]{30,}|sk-ant-[A-Za-z0-9_-]{12,}|sk_live_[A-Za-z0-9]{12,}|EAA[A-Za-z0-9]{40,}|\b\d{3,4}:AA[A-Za-z0-9_-]{30,}|(password|senha|passwd)\s*[:=]\s*['\"]?(?!troque|s\.|settings|os\.|\$|\{|get_|None|<)[A-Za-z0-9!@#%^&*()_+=.,-]{8,})", re.I)
 for p in list(ROOT.rglob("*.md")) + list(ROOT.rglob("*.yaml")) + list(ROOT.rglob("*.py")) + list(ROOT.rglob("*.sql")) + [ROOT / ".env.example"]:
     if "__pycache__" in p.parts or not p.exists():
         continue
