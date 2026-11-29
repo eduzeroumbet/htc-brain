@@ -68,6 +68,14 @@ async def upsert_lead(channel: str, channel_user_id: str, **fields: Any) -> dict
     return row
 
 
+async def gravar_referral_anuncio(channel: str, channel_user_id: str, referral: dict[str, Any]) -> None:
+    """Origem de anúncio do lead (015_lead_ad_referral.sql): grava só a primeira; as seguintes não sobrescrevem."""
+    await execute(
+        """INSERT INTO leads (channel, channel_user_id, ad_referral) VALUES ($1, $2, $3)
+           ON CONFLICT (channel, channel_user_id) DO UPDATE SET ad_referral = COALESCE(leads.ad_referral, EXCLUDED.ad_referral)""",
+        channel, channel_user_id, referral)
+
+
 async def open_conversation(lead_id: str, channel: str) -> dict[str, Any]:
     row = await fetchrow(
         """SELECT * FROM conversations WHERE lead_id = $1 AND status <> 'closed'

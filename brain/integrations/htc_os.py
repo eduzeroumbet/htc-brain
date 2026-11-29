@@ -9,9 +9,13 @@ Saída: POST {HTC_OS_URL}/api/hub/ingest · Authorization: Bearer {HTC_OS_HUB_TO
   "message" (última do cliente, ≤ 4000), "reply" (última da Huda, ≤ 4000), "summary" (resumo interno, ≤ 1500), "stage",
   "travel": {"destination", "start", "end", "dates_text", "adults", "children", "party_description", "purpose", "preferences", "budget"},
   "handoff": {"trigger", "severity", "suggested_action", "question"},      # só em handoff e human_request
-  "referral": {"source_id", "ad_id", "headline", "ctwa_clid"} | null, "utm": {...}, "at": "<ISO UTC>"
+  "referral": {"source_id", "ad_id", "headline", "ctwa_clid", "source_type", "source_url"} | null, "utm": {...}, "at": "<ISO UTC>"
 }
+- referral: origem de anúncio do lead (leads.ad_referral, 015) ou o ctwa vindo da Huda (utm.ctwa). ad_id = source_id quando
+  source_type = "ad". Com referral de anúncio, o evento "lead" vai com source "meta_ads" (channel continua o canal real).
 - lead: lead novo ou perfil mudou (nome, e-mail, datas, pessoas, estágio…) — comparado com a impressão do último evento "lead".
+- Lead Ads (formulário da Meta, channels/meta_dm.handle_leadgen): evento "lead" com source "meta_ads", channel "form",
+  event_id "leadgen:<id>", external_id "form:<leadgen_id>" (montar_evento_leadgen).
 - message: uma por troca (mensagem do cliente + resposta da Huda), também quando a equipe responde pelo painel.
 - handoff: transbordo aberto (core/handoff.registrar, tools/handoff.escalate_to_human).
 - human_request: a Huda precisa da equipe para continuar (tools/handoff.ask_team); event_id = request_id da resposta.
@@ -48,6 +52,8 @@ from brain.settings import get_settings
 log = structlog.get_logger(__name__)
 
 SOURCE = "huda"
+SOURCE_ANUNCIO = "meta_ads"
+CHAVES_REFERRAL = ("source_id", "ad_id", "headline", "ctwa_clid", "source_type", "source_url")
 EVENTOS = ("lead", "message", "handoff", "human_request")
 CANAIS = ("whatsapp", "instagram", "messenger", "webchat", "email")
 TIMEOUT_S = 10.0
@@ -144,6 +150,20 @@ def _pais(phone: str | None) -> str | None:
     return None if code in ("unknown", "ambiguous") else code
 
 
+def _referral(origem: Any) -> dict[str, Any] | None:
+    """Origem do anúncio no formato do contrato; ad_id = source_id quando source_type = "ad"."""
+    if not isinstance(origem, dict) or not origem:
+        return None
+    ref = {k: origem.get(k) for k in CHAVES_REFERRAL}
+    if not ref["ad_id"] and str(ref["source_type"] or "").lower() == "ad":
+        ref["ad_id"] = ref["source_id"]
+    return ref
+
+
+def _de_anuncio(ref: dict[str, Any] | None) -> bool:
+    return bool(ref) and (str(ref.get("source_type") or "").lower() == "ad" or bool(ref.get("ad_id")))  # type: ignore[union-attr]
+
+
 def montar_evento(tipo: str, lead: dict[str, Any], *, event_id: str | None = None, message: Any = None, reply: Any = None,
                   summary: Any = None, handoff: dict[str, Any] | None = None, at: datetime | None = None) -> dict[str, Any]:
     """Payload exatamente no contrato do HTC OS. Campos sem valor vão como null."""
@@ -155,8 +175,9 @@ def montar_evento(tipo: str, lead: dict[str, Any], *, event_id: str | None = Non
     ctwa = utm.pop("ctwa", None) or {}
     utm.pop("attended_by", None)
     utm.pop("destination", None)
+    referral = _referral(lead.get("ad_referral")) or _referral(ctwa)
     out: dict[str, Any] = {
-        "source": SOURCE, "event": tipo,
+        "source": SOURCE_ANUNCIO if tipo == "lead" and _de_anuncio(referral) else SOURCE, "event": tipo,
         "external_id": external_id(canal, lead["channel_user_id"]),
         "event_id": event_id or f"{tipo}:{uuid.uuid4().hex}",
         "channel": canal,
@@ -166,7 +187,7 @@ def montar_evento(tipo: str, lead: dict[str, Any], *, event_id: str | None = Non
         "summary": _corta(summary if summary is not None else lead.get("notes"), 1500),
         "stage": lead.get("stage"),
         "travel": _viagem(lead),
-        "referral": {k: ctwa.get(k) for k in ("source_id", "ad_id", "headline", "ctwa_clid")} if ctwa else None,
+        "referral": referral,
         "utm": utm,
         "at": (at or agora()).astimezone(timezone.utc).isoformat().replace("+00:00", "Z"),
     }
@@ -182,6 +203,8 @@ def impressao(lead: dict[str, Any]) -> str:
                                        "pax_children", "occasion", "segment", "budget_usd_min", "budget_usd_max", "budget_tier")}
     campos["travel"] = [_iso(d) for d in _datas(lead.get("travel_dates"))]
     campos["destination"] = (lead.get("utm") or {}).get("destination") if isinstance(lead.get("utm"), dict) else None
+    if lead.get("ad_referral"):   # só quando existe: leads sem anúncio mantêm a impressão de antes (sem reenvio em massa)
+        campos["ad_referral"] = _referral(lead["ad_referral"])
     return hashlib.sha256(json.dumps(campos, default=str, sort_keys=True).encode()).hexdigest()
 
 
@@ -336,6 +359,59 @@ async def sincronizar_lead(lead: dict[str, Any]) -> bool:
     payload = montar_evento("lead", lead, event_id=f"lead:{ext}:{fp[:16]}:{(anterior or '0')[:8]}")
     await publicar(payload, fingerprint=fp)
     return True
+
+
+def event_id_leadgen(leadgen_id: str) -> str:
+    return f"leadgen:{leadgen_id}"
+
+
+async def ja_enfileirado(event_id: str) -> bool:
+    return await db.fetchrow("SELECT 1 AS ok FROM htc_os_outbox WHERE event_id = $1", event_id) is not None
+
+
+def _campos_formulario(field_data: Any) -> dict[str, str]:
+    """field_data da Graph ([{name, values: [...]}]) → {nome do campo em minúsculas: valores separados por vírgula}."""
+    out: dict[str, str] = {}
+    for f in field_data if isinstance(field_data, list) else []:
+        if isinstance(f, dict) and f.get("name"):
+            valores = [str(v).strip() for v in (f.get("values") or []) if str(v).strip()]
+            if valores:
+                out[str(f["name"]).strip().lower()] = ", ".join(valores)
+    return out
+
+
+def _quando(valor: Any) -> datetime | None:
+    try:   # created_time da Graph: 2026-11-29T08:59:00+0000
+        return datetime.strptime(str(valor), "%Y-%m-%dT%H:%M:%S%z")
+    except (TypeError, ValueError):
+        return None
+
+
+def montar_evento_leadgen(leadgen_id: str, dados: dict[str, Any], webhook: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Lead Ads (GET /{leadgen_id} da Graph) → evento "lead" do contrato: source meta_ads, channel form, referral.ad_id."""
+    from brain.channels.huda import market_for
+    webhook = webhook or {}
+    campos = _campos_formulario(dados.get("field_data"))
+    nome = (campos.pop("full_name", None) or campos.pop("name", None)
+            or " ".join(p for p in (campos.pop("first_name", None), campos.pop("last_name", None)) if p) or None)
+    telefone = campos.pop("phone_number", None) or campos.pop("phone", None)
+    email = campos.pop("email", None)
+    pais = campos.pop("country", None)
+    ad_id = str(dados.get("ad_id") or webhook.get("ad_id") or "") or None
+    lead = {"channel": "form", "channel_user_id": leadgen_id, "display_name": nome, "phone": telefone, "email": email,
+            "market_code": market_for({"residence_country": pais}) if pais else None, "stage": "new",
+            "ad_referral": {"source_type": "ad", "source_id": ad_id, "ad_id": ad_id} if ad_id else None}
+    extras = {k: str(v) for k, v in (("form_id", dados.get("form_id") or webhook.get("form_id")),
+                                     ("campaign_id", dados.get("campaign_id")),
+                                     ("adgroup_id", dados.get("adgroup_id") or webhook.get("adgroup_id"))) if v}
+    resumo = "; ".join(f"{k}: {v}" for k, v in campos.items()) or None   # perguntas do formulário que não têm campo próprio
+    out = montar_evento("lead", lead, event_id=event_id_leadgen(leadgen_id), summary=resumo,
+                        at=_quando(dados.get("created_time")) or _quando(webhook.get("created_time")))
+    out["source"] = SOURCE_ANUNCIO   # formulário da Meta é sempre anúncio, mesmo se a Graph não devolver ad_id
+    out["utm"] = extras
+    if pais and len(pais) == 2 and pais.isalpha():
+        out["country"] = pais.upper()
+    return out
 
 
 async def _trocar(lead_id: str, conversation_id: str | None, message: str | None, reply: str | None) -> None:
