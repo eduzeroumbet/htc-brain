@@ -5,7 +5,7 @@ from typing import Any
 
 from brain.core import db
 from brain.core.agent_base import BaseAgent
-from brain.tools import billing, handoff, marketing, names, ops
+from brain.tools import billing, call_tool, handoff, marketing, names, ops
 
 
 class FinanceAgent(BaseAgent):
@@ -61,4 +61,4 @@ class FinanceAgent(BaseAgent):
         r = await db.fetchrow("SELECT id FROM receivables WHERE booking_id = $1 AND status IN ('open','partially_paid','overdue') ORDER BY due_at LIMIT 1", booking_id)
         if r and kind == "charge":
             from brain.tools.billing import record_payment_received
-            await record_payment_received({"receivable_id": str(r["id"]), "amount_usd": amount_usd})
+            await call_tool(record_payment_received, {"receivable_id": str(r["id"]), "amount_usd": amount_usd})

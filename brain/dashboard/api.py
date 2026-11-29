@@ -134,9 +134,10 @@ async def content(days: int = 7) -> dict[str, Any]:
 
 @router.get("/campaigns")
 async def campaigns(days: int = 7) -> list[dict[str, Any]]:
+    from brain.tools import call_tool
     from brain.tools.marketing import campaign_performance
     import json
-    res = await campaign_performance({"days": days})
+    res = await call_tool(campaign_performance, {"days": days})
     return json.loads(res["content"][0]["text"])
 
 

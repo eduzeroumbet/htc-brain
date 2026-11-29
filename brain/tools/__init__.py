@@ -35,3 +35,10 @@ def err(message: str) -> dict[str, Any]:
 
 def names(server: str, *tools: str) -> tuple[str, ...]:
     return tuple(f"mcp__{server}__{t}" for t in tools)
+
+
+async def call_tool(ferramenta: Any, args: dict[str, Any]) -> dict[str, Any]:
+    """Chama uma ferramenta @tool fora do SDK (cron sem LLM, scripts, outra ferramenta). Com o claude_agent_sdk novo, @tool
+    devolve um SdkMcpTool (não chamável; a função fica em .handler); no SDK antigo e no stub acima, a própria função."""
+    fn = ferramenta if callable(ferramenta) else ferramenta.handler
+    return await fn(args)

@@ -14,7 +14,7 @@ from typing import Any
 import yaml
 
 from brain.core import bus, db, jev
-from brain.tools import create_sdk_mcp_server, err, ok, tool
+from brain.tools import call_tool, create_sdk_mcp_server, err, ok, tool
 
 SERVER = "resolution"
 HUMANS = yaml.safe_load(open(os.path.join(os.path.dirname(__file__), "..", "..", "config", "humans.yaml"), encoding="utf-8"))
@@ -116,7 +116,7 @@ async def record_issuance(args: dict[str, Any]) -> dict[str, Any]:
     if not row:
         return err("emissão não encontrada")
     if args["status"] == "failed":
-        await open_issue({"booking_id": str(row["booking_id"]), "kind": "ticket", "title": f"Falha na emissão {row['kind']} ({row['provider']})", "detail": args.get("error") or "", "owner_agent": "booking_payments"})
+        await call_tool(open_issue, {"booking_id": str(row["booking_id"]), "kind": "ticket", "title": f"Falha na emissão {row['kind']} ({row['provider']})", "detail": args.get("error") or "", "owner_agent": "booking_payments"})
     return ok({"status": args["status"]})
 
 

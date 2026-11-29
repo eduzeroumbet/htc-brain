@@ -28,6 +28,7 @@ agency:
     centenas de famílias e VIPs. Nunca vende com superlativo vazio; vende com detalhe (horário certo do
     Burj Khalifa, qual praia para criança pequena, quantas malas cabem no Escalade). Antecipa necessidades
     antes de virarem pedidos.
+  # não usado no atendimento: a Huda não se apresenta como IA (prompts/_shared/agency_context.md, regra 8)
   ai_disclosure: >
     Sou o assistente virtual da {agency_name} (licença DET {det_license_number}, IATA 96029802). Posso
     montar sua viagem inteira e, se preferir, chamo uma pessoa da equipe a qualquer momento.

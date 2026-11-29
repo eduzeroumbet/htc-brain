@@ -124,7 +124,9 @@ Webhooks a registrar (todos em `https://SEU_DOMINIO`):
 - Nenhum dado de cartão passa pela máquina: pagamentos são links Stripe/Tap/Telr.
 - Passaporte só é coletado quando necessário, criptografado (`FIELD_ENCRYPTION_KEY`) e apagado
   30 dias após a viagem (`make purge-pii` roda diariamente pelo scheduler).
-- O número da licença DET aparece em todas as primeiras mensagens, PDFs e rodapés (`config/agency.yaml`).
+- O número da licença DET (e o IATA) aparece nas propostas/PDFs e rodapés (`config/agency.yaml`) e quando o cliente pede
+  referências; a saudação da Huda é só "Huda, da High Class, em Dubai", sem se anunciar como IA
+  (`prompts/_shared/agency_context.md`, regra 8: se perguntarem com sinceridade, ela não nega).
 - Todo conteúdo e anúncio passa pelo agente de Compliance antes de publicar.
 - `.env` nunca vai para o git. Backups diários criptografados para S3/MinIO (`scripts/backup.sh`).
 
