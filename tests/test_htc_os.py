@@ -411,10 +411,16 @@ async def test_integracao_desligada_sem_url(ctx: dict[str, Any], monkeypatch: py
 
 # ───────────────────────── ask_team ─────────────────────────
 
+
+async def _chamar(ferramenta: Any, args: dict[str, Any]) -> dict[str, Any]:
+    """Com o SDK real, @tool devolve um SdkMcpTool (a função fica em .handler); no stub dos testes, a própria função."""
+    fn = getattr(ferramenta, "handler", ferramenta)
+    return await fn(args)
+
 async def test_ask_team_gera_human_request(ctx: dict[str, Any]) -> None:
     from brain.tools import handoff as tools_handoff
     lead = ctx["db"].add_lead(novo_lead())
-    out = await tools_handoff.ask_team({"lead_id": lead["id"], "conversation_id": "conv1",
+    out = await _chamar(tools_handoff.ask_team, {"lead_id": lead["id"], "conversation_id": "conv1",
                                         "question": "Atlantis tem quarto família de 20 a 27/12? Qual o preço?",
                                         "context": "2 adultos + 1 criança de 6 anos, lua de mel"})
     await drenar()
@@ -444,7 +450,7 @@ async def test_ask_team_desligado_avisa_a_equipe_pelo_transbordo(ctx: dict[str, 
 
     monkeypatch.setattr(handoff, "registrar", registrar)
     monkeypatch.setattr(handoff, "alertar_em_segundo_plano", alertas.append)
-    out = await tools_handoff.ask_team({"lead_id": lead["id"], "conversation_id": "conv1", "question": "Preço do iate?", "context": ""})
+    out = await _chamar(tools_handoff.ask_team, {"lead_id": lead["id"], "conversation_id": "conv1", "question": "Preço do iate?", "context": ""})
     assert json.loads(out["content"][0]["text"])["request_id"] is None
     assert registros == [("conv1", lead["id"], "human_request")] and alertas == ["e7"]
     assert ctx["painel"].requests == []
