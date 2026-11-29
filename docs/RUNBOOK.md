@@ -8,7 +8,7 @@
 4. `make up` → `make migrate` → `make seed` (opcional, para ver o dashboard vivo) → abra `https://brain.suaagencia.ae/`.
 5. Chatwoot: crie a conta admin em `/inbox`, uma inbox "Humanos" (API channel), um agente-bot; copie `CHATWOOT_API_TOKEN` e `CHATWOOT_HUMAN_INBOX_ID` para o `.env`; instale o app do Chatwoot no celular do CEO.
 6. Langfuse: crie o projeto em `/langfuse`, copie as chaves para o `.env`. `make restart`.
-7. **Jev (TypeSafe AI)**: crie a chave em https://jevtypesafeai.com (ou a oficial em typesafe.ai), preencha `JEV_API_KEY` e pine `JEV_MODEL`. Teste com `make jev-smoke` — sem a chave a máquina funciona em modo degradado (Haiku + regras; gates de risco desligados). Nunca coloque a chave em prompt ou doc.
+7. **Jev (TypeSafe AI)**: crie a chave em typesafe.ai (API pública `https://api.typesafe.ai/v1/systemone`, `JEV_MODEL=jev-latest`) e preencha `JEV_API_KEY`. Teste com `make jev-smoke` — sem a chave a máquina funciona em modo degradado (Haiku + regras; gates de risco desligados). Nunca coloque a chave em prompt ou doc.
 8. Humanos: preencha em `.env` os WhatsApps dos motoristas, do pessoal de resolução (`RESOLVER_*`) e do plantão; a programação de campo e de resolução sai por `FIELD_WHATSAPP_NUMBER_ID`.
 9. `make check` — revisão estática (agentes, departamentos, prompts, ferramentas, segredos). Deve terminar em "OK".
 
