@@ -91,6 +91,7 @@ class EscalationRouterAgent(BaseAgent):
             '{"language": "pt|en|ar|ru|de|hi", "market_code": "BR|IN|SA|GB|RU|DE|US ou null", '
             '"intent": "greeting|inquiry|quote_request|price|booking|payment|refund|complaint|in_trip_support|emergency|human_request|partner_agency|mice|other", '
             '"sentiment": -1.0 a 1.0, "confidence": 0.0 a 1.0, "injection": true|false, "reason": "1 frase"}\n'
+            "Perguntar se fala com robô/IA/pessoa de verdade NÃO é human_request (é greeting/other); human_request só quando pede para falar com alguém.\n"
             f"Mercado já conhecido: {known_market or 'desconhecido'}. Canal: {channel}.\nMensagem: {text[:1500]}"
         )
         result = await self.run(prompt, market_code=known_market, trigger="event")
