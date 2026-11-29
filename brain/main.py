@@ -7,7 +7,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 import structlog
-from fastapi import Depends, FastAPI, HTTPException, Request, Response
+from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, Request, Response
 from fastapi.responses import FileResponse, PlainTextResponse, StreamingResponse
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
 
@@ -15,7 +15,7 @@ from brain.core import logsafe
 
 logsafe.configure()  # redação de segredos em todo log, antes de qualquer módulo logar
 
-from brain.channels import huda, meta_dm, telegram, webchat, whatsapp  # noqa: E402
+from brain.channels import huda, meta_dm, telegram, webchat, whatsapp, whatsapp_phone  # noqa: E402
 from brain.core import db, orchestrator, panel_auth, payment_webhook, scheduler  # noqa: E402
 from brain.dashboard.api import router as dashboard_router  # noqa: E402
 from brain.integrations import htc_os  # noqa: E402
@@ -105,6 +105,8 @@ async def lifespan(app: FastAPI):
     os.makedirs(os.environ.get("CLAUDE_CONFIG_DIR", "/app/state/claude"), exist_ok=True)  # sessões do SDK persistem no volume
     await db.pool()
     asyncio.create_task(_knowledge_autoingest(), name="knowledge_autoingest")
+    if whatsapp_phone.phone_transport():  # WhatsApp da Huda no telefone: instância + webhook na Evolution (falha só loga)
+        asyncio.create_task(whatsapp_phone.ensure_instance(), name="evolution_setup")
     app.state.workers = await orchestrator.run_workers()
     app.state.scheduler = scheduler.build()
     app.state.scheduler.start()
@@ -161,6 +163,12 @@ async def dashboard() -> FileResponse:
     return FileResponse(STATIC / "index.html")
 
 
+@app.get("/dashboard/whatsapp-telefone", dependencies=[Depends(require_ceo)])
+async def dashboard_whatsapp_telefone() -> FileResponse:
+    """Conexão do WhatsApp da Huda no telefone: estado, número, QR Code e código de pareamento (API em /api/whatsapp-telefone)."""
+    return FileResponse(STATIC / "whatsapp_telefone.html")
+
+
 # ───────────────────────── WhatsApp Cloud API ─────────────────────────
 @app.get("/webhooks/whatsapp")
 async def wa_verify(request: Request) -> Response:
@@ -177,6 +185,30 @@ async def wa_webhook(request: Request) -> dict:
         raise HTTPException(401)
     n = await whatsapp.handle_webhook(await request.json())
     return {"queued": n}
+
+
+# ───────────────────────── WhatsApp no telefone (Evolution API) ─────────────────────────
+async def _evolution_process(payload: dict) -> None:
+    try:
+        await whatsapp_phone.handle_webhook(payload)
+    except Exception as exc:  # noqa: BLE001 — já respondemos 200; o erro fica no log
+        log.error("evolution_webhook_failed", error=f"{type(exc).__name__}: {exc}"[:300])
+
+
+@app.post("/webhooks/evolution")
+async def evolution_webhook(request: Request, background: BackgroundTasks) -> dict:
+    """Token EVOLUTION_WEBHOOK_TOKEN no header X-Evolution-Token ou em ?token= (tempo constante; sem token configurado = 401).
+    Responde 200 na hora e processa depois da resposta."""
+    if not whatsapp_phone.verify_token(request.headers.get("X-Evolution-Token"), request.query_params.get("token")):
+        raise HTTPException(401)
+    try:
+        payload = await request.json()
+    except ValueError:
+        raise HTTPException(400) from None
+    if not isinstance(payload, dict):
+        raise HTTPException(400)
+    background.add_task(_evolution_process, payload)
+    return {"ok": True}
 
 
 # ───────────────────────── Messenger + Instagram ─────────────────────────

@@ -1,0 +1,479 @@
+"""WhatsApp da Huda num TELEFONE (WhatsApp Web multi-device via Evolution API v2 / Baileys). Webhook de entrada + envio.
+
+Liga com WA_TRANSPORT=phone (padrão: cloud = brain/channels/whatsapp.py, que continua no código). O inbound sai no MESMO
+formato do canal da Cloud API (channel "whatsapp"), então a Huda responde pelo mesmo pipeline, persona e regras.
+A trava do Brasil (WA_BR_DELIVERY_ENABLED / 130497) é da Cloud API e não vale aqui (delivery_failures.br_paused).
+
+Evolution: base EVOLUTION_URL, instância EVOLUTION_INSTANCE, header `apikey` = EVOLUTION_API_KEY.
+Evolution → cérebro: POST /webhooks/evolution com EVOLUTION_WEBHOOK_TOKEN (header X-Evolution-Token ou ?token=).
+Guia: docs/WHATSAPP_TELEFONE.md.
+"""
+from __future__ import annotations
+
+import asyncio
+import base64
+import binascii
+import json
+import re
+import secrets
+import time
+from typing import Any
+from urllib.parse import quote
+
+import httpx
+import structlog
+
+from brain.channels.whatsapp import AUDIO_FALLBACK, referral_de_anuncio
+from brain.core import bus
+from brain.core.retry import TransientError, http_failure
+from brain.settings import get_settings
+
+log = structlog.get_logger(__name__)
+
+TEXT_LIMIT = 4096
+UPSERT_EVENTS = ("messages.upsert",)
+STATE_KEY = "wa_phone:connection"          # Redis: último estado da conexão e último QR (tela do dashboard)
+WEBHOOK_EVENTS = ["MESSAGES_UPSERT", "CONNECTION_UPDATE", "QRCODE_UPDATED"]
+BRAIN_WEBHOOK_URL = "http://brain:8000/webhooks/evolution"   # serviço brain na rede do compose (uvicorn --port 8000)
+IGNORED_TYPES = {"protocolMessage", "senderKeyDistributionMessage", "messageContextInfo", "ephemeralMessage"}
+_estado: dict[str, Any] = {}               # cópia em memória (Redis fora do ar não apaga a tela)
+
+
+def phone_transport() -> bool:
+    return get_settings().wa_transport.strip().lower() == "phone"
+
+
+def verify_token(header: str | None, query: str | None) -> bool:
+    """Token do webhook (header X-Evolution-Token OU ?token=), tempo constante. Sem token configurado = recusa tudo."""
+    secret = get_settings().evolution_webhook_token
+    if not secret:
+        return False
+    ok = False
+    for cand in (header, query):
+        if cand and secrets.compare_digest(cand.encode(), secret.encode()):
+            ok = True
+    return ok
+
+
+def _digits(value: Any) -> str:
+    return re.sub(r"\D", "", str(value or "").split("@", 1)[0].split(":", 1)[0])
+
+
+def _base() -> str:
+    return get_settings().evolution_url.rstrip("/")
+
+
+def _instance() -> str:
+    return quote(get_settings().evolution_instance, safe="")
+
+
+def _client(timeout: float = 20) -> httpx.AsyncClient:
+    return httpx.AsyncClient(timeout=timeout, headers={"apikey": get_settings().evolution_api_key})
+
+
+def _event_name(payload: dict[str, Any]) -> str:
+    """"messages.upsert" e "MESSAGES_UPSERT" (webhook por evento) → "messages.upsert"."""
+    return str(payload.get("event") or "").strip().lower().replace("_", ".")
+
+
+# ───────────────────────── entrada ─────────────────────────
+
+def _ignored_jid(jid: str) -> bool:
+    return not jid or jid.endswith(("@g.us", "@broadcast", "@newsletter")) or jid.startswith("status@")
+
+
+def _sender_jid(key: dict[str, Any]) -> str | None:
+    """JID do cliente. Endereçamento LID (@lid) não é telefone: usa o número que a Evolution manda junto, se houver."""
+    jid = str(key.get("remoteJid") or "")
+    if jid.endswith("@lid"):
+        alt = key.get("remoteJidAlt") or key.get("senderPn")
+        return str(alt) if alt else None
+    return jid
+
+
+def _unwrap(message: dict[str, Any]) -> dict[str, Any]:
+    """Mensagens temporárias, de visualização única e documento com legenda vêm embrulhadas."""
+    for wrapper in ("ephemeralMessage", "viewOnceMessage", "viewOnceMessageV2", "documentWithCaptionMessage"):
+        inner = (message.get(wrapper) or {}).get("message")
+        if isinstance(inner, dict):
+            return {**{k: v for k, v in message.items() if k != wrapper}, **_unwrap(inner)}
+    return message
+
+
+def _message_type(data: dict[str, Any], message: dict[str, Any]) -> str:
+    mt = str(data.get("messageType") or "")
+    if mt and mt in message:
+        return mt
+    for k in message:
+        if k not in IGNORED_TYPES and k not in ("base64", "mediaUrl"):
+            return k
+    return mt
+
+
+def _context_infos(data: dict[str, Any], message: dict[str, Any]) -> list[dict[str, Any]]:
+    out = [data.get("contextInfo")]
+    out += [v.get("contextInfo") for v in message.values() if isinstance(v, dict)]
+    return [c for c in out if isinstance(c, dict)]
+
+
+def referral_from_context(data: dict[str, Any], message: dict[str, Any]) -> dict[str, Any] | None:
+    """Click to WhatsApp no telefone: contextInfo.externalAdReply / conversionSource / ctwa → mesmo formato de
+    whatsapp.referral_de_anuncio (leads.ad_referral)."""
+    for ctx in _context_infos(data, message):
+        ad = ctx.get("externalAdReply") if isinstance(ctx.get("externalAdReply"), dict) else {}
+        source = " ".join(str(ctx.get(k) or "") for k in ("conversionSource", "entryPointConversionSource",
+                                                          "entryPointConversionApp")).lower()
+        is_ad = (str(ad.get("sourceType") or "").lower() == "ad" or bool(ad.get("ctwaClid"))
+                 or "ctwa" in source or "ads" in source or "_ad" in source)
+        if not is_ad:
+            continue
+        r = referral_de_anuncio({"referral": {
+            "source_type": "ad", "source_id": ad.get("sourceId"), "source_url": ad.get("sourceUrl"),
+            "headline": ad.get("title"), "ctwa_clid": ad.get("ctwaClid") or ctx.get("ctwaClid")}})
+        if r:
+            return r
+    return None
+
+
+def _media_base64(data: dict[str, Any], message: dict[str, Any]) -> str | None:
+    """webhook_base64: a Evolution manda a mídia em data.message.base64 (algumas versões em data.base64)."""
+    b64 = message.get("base64") or data.get("base64")
+    return b64 if isinstance(b64, str) and b64 else None
+
+
+def _b64decode(value: str) -> bytes | None:
+    try:
+        return base64.b64decode(value.split(",", 1)[1] if value.startswith("data:") else value, validate=False)
+    except (binascii.Error, ValueError):
+        return None
+
+
+async def _download_audio(message_id: str | None) -> tuple[bytes, str] | None:
+    """Sem base64 no webhook: pede à Evolution (POST /chat/getBase64FromMediaMessage/{instance})."""
+    if not message_id or not get_settings().evolution_api_key:
+        return None
+    try:
+        async with _client(timeout=30) as c:
+            r = await c.post(f"{_base()}/chat/getBase64FromMediaMessage/{_instance()}",
+                             json={"message": {"key": {"id": message_id}}, "convertToMp4": False})
+        if r.status_code >= 400:
+            log.warning("wa_phone_media_download_failed", status=r.status_code)
+            return None
+        body = r.json()
+        raw = _b64decode(str(body.get("base64") or ""))
+        return (raw, str(body.get("mimetype") or "audio/ogg")) if raw else None
+    except (httpx.HTTPError, ValueError) as exc:
+        log.warning("wa_phone_media_download_failed", error=type(exc).__name__)
+        return None
+
+
+async def _audio_text(data: dict[str, Any], message: dict[str, Any], message_id: str | None) -> str:
+    from brain.core.transcribe import audio_bytes_to_text
+    audio = message.get("audioMessage") or {}
+    got: tuple[bytes, str] | None = None
+    b64 = _media_base64(data, message)
+    if b64:
+        raw = _b64decode(b64)
+        got = (raw, str(audio.get("mimetype") or "audio/ogg")) if raw else None
+    if not got:
+        got = await _download_audio(message_id)
+    transcript = await audio_bytes_to_text(got[0], got[1]) if got else None
+    return f"[áudio do cliente, transcrito] {transcript}" if transcript else AUDIO_FALLBACK
+
+
+async def normalize(data: dict[str, Any]) -> dict[str, Any] | None:
+    """Um data de messages.upsert → evento inbound padrão (o mesmo do canal da Cloud API) ou None se for ignorado."""
+    key = data.get("key") or {}
+    if key.get("fromMe"):
+        return None
+    jid = _sender_jid(key)
+    if jid is None:
+        log.warning("wa_phone_lid_sem_numero", message_id=key.get("id"))
+        return None
+    if _ignored_jid(jid):
+        return None
+    number = _digits(jid)
+    message = _unwrap(data.get("message") or {})
+    if not number or not message:
+        return None
+    mt = _message_type(data, message)
+    if mt in IGNORED_TYPES:
+        return None
+    body = message.get(mt) if isinstance(message.get(mt), dict) else {}
+    media: str | None = None
+    if mt == "conversation":
+        text = str(message.get("conversation") or "")
+    elif mt == "extendedTextMessage":
+        text = str(body.get("text") or "")
+    elif mt == "audioMessage":
+        text = await _audio_text(data, message, key.get("id"))
+        media = body.get("url")
+    elif mt in ("imageMessage", "videoMessage", "documentMessage"):
+        kind = mt.removesuffix("Message")
+        media = body.get("url")
+        text = str(body.get("caption") or "") or f"[{kind} recebido]"
+    elif mt in ("buttonsResponseMessage", "templateButtonReplyMessage", "listResponseMessage"):
+        text = str(body.get("selectedDisplayText") or body.get("title") or "")
+    elif mt in ("locationMessage", "liveLocationMessage"):
+        text = f"[location] {body.get('degreesLatitude')},{body.get('degreesLongitude')}"
+    else:
+        text = f"[{mt.removesuffix('Message') or 'unknown'}]"
+    inbound: dict[str, Any] = {
+        "channel": "whatsapp", "channel_user_id": number, "display_name": data.get("pushName") or None,
+        "phone": f"+{number}", "text": text, "media_url": media, "message_id": key.get("id"),
+    }
+    referral = referral_from_context(data, message)
+    if referral:
+        inbound["referral"] = referral
+    return inbound
+
+
+async def handle_webhook(payload: dict[str, Any]) -> int:
+    """Evento da Evolution. Mensagens viram inbound no bus; conexão e QR atualizam o estado da tela. Retorna quantas publicou."""
+    event = _event_name(payload)
+    data = payload.get("data")
+    if event == "connection.update":
+        await _on_connection(data if isinstance(data, dict) else {})
+        return 0
+    if event == "qrcode.updated":
+        await _on_qrcode(data if isinstance(data, dict) else {})
+        return 0
+    if event not in UPSERT_EVENTS:
+        log.debug("wa_phone_event_ignored", event=event)
+        return 0
+    items = data if isinstance(data, list) else (data.get("messages") if isinstance(data, dict) and
+                                                  isinstance(data.get("messages"), list) else [data])
+    n = 0
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        inbound = await normalize(item)
+        if inbound:
+            await bus.publish(bus.INBOUND, inbound)
+            n += 1
+    return n
+
+
+# ───────────────────────── estado da conexão (tela do dashboard) ─────────────────────────
+
+async def get_state() -> dict[str, Any]:
+    try:
+        raw = await bus.client().get(STATE_KEY)
+        if raw:
+            _estado.update(json.loads(raw))
+    except Exception as exc:  # noqa: BLE001 — Redis fora: fica a cópia em memória
+        log.debug("wa_phone_state_read_failed", error=type(exc).__name__)
+    return dict(_estado)
+
+
+async def _save_state(**fields: Any) -> dict[str, Any]:
+    current = await get_state()
+    current.update(fields, updated_at=time.time())
+    _estado.update(current)
+    try:
+        await bus.client().set(STATE_KEY, json.dumps(current, default=str))
+    except Exception as exc:  # noqa: BLE001
+        log.warning("wa_phone_state_write_failed", error=type(exc).__name__)
+    return current
+
+
+async def _on_connection(data: dict[str, Any]) -> None:
+    state = str(data.get("state") or data.get("connection") or "").lower()
+    if not state:
+        return
+    previous = (await get_state()).get("state")
+    fields: dict[str, Any] = {"state": state}
+    if data.get("wuid"):
+        fields["number"] = _digits(data["wuid"])
+    if data.get("profileName"):
+        fields["profile_name"] = data["profileName"]
+    if state == "open":
+        fields.update(qr=None, pairing_code=None)
+    await _save_state(**fields)
+    log.info("wa_phone_connection", state=state, previous=previous, reason=data.get("statusReason"))
+    if state == "close" and previous != "close":
+        await bus.publish(bus.ALERTS, {
+            "kind": "channel", "severity": "high",
+            "text": "WhatsApp da Huda (telefone) desconectou. Abra o dashboard → WhatsApp no telefone e reconecte "
+                    f"(motivo: {data.get('statusReason') or 'não informado'})."})
+
+
+async def _on_qrcode(data: dict[str, Any]) -> None:
+    qr = data.get("qrcode") if isinstance(data.get("qrcode"), dict) else data
+    await _save_state(qr=qr.get("base64"), pairing_code=qr.get("pairingCode"), state="connecting")
+
+
+# ───────────────────────── Evolution: instância, QR, código de pareamento ─────────────────────────
+
+async def _get_json(c: httpx.AsyncClient, path: str) -> Any:
+    r = await c.get(f"{_base()}{path}")
+    if r.status_code >= 400:
+        raise http_failure("evolution", r.status_code)
+    return r.json()
+
+
+async def connection_status() -> dict[str, Any]:
+    """Estado para a tela: o que a Evolution diz agora (estado, número) + último QR, sem nunca levantar."""
+    s = get_settings()
+    out: dict[str, Any] = {"transport": s.wa_transport, "instance": s.evolution_instance,
+                           "huda_phone_number": s.huda_phone_number, "configured": bool(s.evolution_api_key)}
+    saved = await get_state()
+    out.update(state=saved.get("state"), number=saved.get("number"), profile_name=saved.get("profile_name"),
+               qr=saved.get("qr"), updated_at=saved.get("updated_at"))
+    if not s.evolution_api_key:
+        return out
+    try:
+        async with _client(timeout=15) as c:
+            st = await _get_json(c, f"/instance/connectionState/{_instance()}")
+            out["state"] = ((st or {}).get("instance") or {}).get("state") or out["state"]
+            try:
+                found = await _get_json(c, f"/instance/fetchInstances?instanceName={_instance()}")
+                inst = next((i for i in (found or []) if isinstance(i, dict)), {})
+                inst = inst.get("instance", inst)
+                if inst.get("ownerJid") or inst.get("owner"):
+                    out["number"] = _digits(inst.get("ownerJid") or inst.get("owner"))
+                out["profile_name"] = inst.get("profileName") or out["profile_name"]
+            except Exception as exc:  # noqa: BLE001 — número é só exibição
+                log.debug("wa_phone_fetch_instance_failed", error=type(exc).__name__)
+            if out["state"] != "open":
+                qr = await _get_json(c, f"/instance/connect/{_instance()}")
+                if isinstance(qr, dict) and qr.get("base64"):
+                    out["qr"] = qr["base64"]
+                    await _save_state(qr=qr["base64"])
+            else:
+                out["qr"] = None
+        out["error"] = None
+    except Exception as exc:  # noqa: BLE001 — a tela mostra o erro, não cai
+        out["error"] = f"Evolution indisponível ({type(exc).__name__})"
+        log.warning("wa_phone_status_failed", error=type(exc).__name__)
+    return out
+
+
+async def pairing_code(number: str) -> dict[str, Any]:
+    """Código de pareamento de 8 caracteres (Aparelhos conectados → Conectar com número de telefone)."""
+    digits = _digits(number)
+    if not 8 <= len(digits) <= 15:
+        raise ValueError("número inválido: informe com DDI, só dígitos (ex.: 5511999998888)")
+    async with _client(timeout=20) as c:
+        body = await _get_json(c, f"/instance/connect/{_instance()}?number={digits}")
+    code = (body or {}).get("pairingCode") if isinstance(body, dict) else None
+    await _save_state(pairing_code=code, qr=(body or {}).get("base64") if isinstance(body, dict) else None)
+    return {"pairing_code": code}
+
+
+async def restart() -> dict[str, Any]:
+    """Reinicia a conexão da instância (não apaga instância nem desconecta o aparelho)."""
+    async with _client(timeout=20) as c:
+        r = await c.post(f"{_base()}/instance/restart/{_instance()}")
+    if r.status_code >= 400:
+        raise http_failure("evolution", r.status_code)
+    log.info("wa_phone_restart")
+    return {"ok": True}
+
+
+def webhook_url() -> str:
+    return f"{BRAIN_WEBHOOK_URL}?token={quote(get_settings().evolution_webhook_token, safe='')}"
+
+
+async def ensure_instance(attempts: int = 6, wait_s: float = 10.0) -> bool:
+    """Partida com WA_TRANSPORT=phone: cria a instância se não existir e aponta o webhook dela para o cérebro.
+    Idempotente; tenta algumas vezes (a Evolution pode subir depois do cérebro); falha só loga."""
+    s = get_settings()
+    if not (phone_transport() and s.evolution_api_key):
+        return False
+    if not s.evolution_webhook_token:
+        log.error("wa_phone_setup_sem_webhook_token")
+    for attempt in range(1, attempts + 1):
+        try:
+            async with _client(timeout=20) as c:
+                r = await c.get(f"{_base()}/instance/fetchInstances", params={"instanceName": s.evolution_instance})
+                found = r.json() if r.status_code < 400 else []
+                names = {str((i.get("instance", i) if isinstance(i, dict) else {}).get("instanceName")
+                             or (i.get("name") if isinstance(i, dict) else "")) for i in found or []}
+                if s.evolution_instance not in names:
+                    r = await c.post(f"{_base()}/instance/create", json={
+                        "instanceName": s.evolution_instance, "integration": "WHATSAPP-BAILEYS", "qrcode": True,
+                        "rejectCall": False, "groupsIgnore": True, "alwaysOnline": False, "readMessages": False})
+                    if r.status_code >= 400 and "already in use" not in r.text:
+                        raise http_failure("evolution create", r.status_code)
+                    log.info("wa_phone_instance_created", instance=s.evolution_instance)
+                r = await c.post(f"{_base()}/webhook/set/{_instance()}", json={"webhook": {
+                    "enabled": True, "url": webhook_url(), "byEvents": False, "base64": True, "events": WEBHOOK_EVENTS}})
+                if r.status_code >= 400:
+                    raise http_failure("evolution webhook", r.status_code)
+            log.info("wa_phone_setup_ok", instance=s.evolution_instance)
+            return True
+        except Exception as exc:  # noqa: BLE001 — nunca derruba o cérebro
+            log.error("wa_phone_setup_failed", attempt=attempt, error=f"{type(exc).__name__}: {exc}"[:200])
+            if attempt < attempts:
+                await asyncio.sleep(wait_s)
+    return False
+
+
+# ───────────────────────── envio ─────────────────────────
+
+def split_text(text: str, limit: int = TEXT_LIMIT) -> list[str]:
+    """Partes de até `limit` caracteres, cortando de preferência em quebra de linha ou espaço."""
+    text = text or ""
+    parts: list[str] = []
+    while len(text) > limit:
+        cut = max(text.rfind("\n", 0, limit), text.rfind(" ", 0, limit))
+        cut = cut if cut > limit // 2 else limit
+        parts.append(text[:cut].rstrip())
+        text = text[cut:].lstrip()
+    if text or not parts:
+        parts.append(text)
+    return parts
+
+
+async def _typing(c: httpx.AsyncClient, number: str) -> None:
+    """"Digitando..." curto antes da resposta; falhou, segue sem."""
+    try:
+        await c.post(f"{_base()}/chat/sendPresence/{_instance()}",
+                     json={"number": number, "presence": "composing", "delay": 1200}, timeout=5)
+    except Exception as exc:  # noqa: BLE001
+        log.debug("wa_phone_presence_failed", error=type(exc).__name__)
+
+
+async def _post(c: httpx.AsyncClient, path: str, body: dict[str, Any]) -> str | None:
+    try:
+        r = await c.post(f"{_base()}{path}", json=body)
+    except (httpx.TimeoutException, httpx.TransportError) as exc:
+        raise TransientError(f"whatsapp_phone {type(exc).__name__}") from None
+    if r.status_code >= 400:
+        # sem número e sem corpo no log (podem trazer dados do cliente)
+        log.error("wa_phone_send_failed", status=r.status_code, path=path.split("/{", 1)[0].rsplit("/", 1)[0])
+        raise http_failure("whatsapp_phone", r.status_code, r.headers.get("Retry-After"))
+    try:
+        return ((r.json() or {}).get("key") or {}).get("id")
+    except (ValueError, AttributeError):
+        return None
+
+
+async def send(event: dict[str, Any]) -> str | None:
+    """Texto (quebrado em partes de 4096) ou documento por URL. Template da Cloud API não existe no telefone:
+    envia o texto equivalente (event["text"]) ou, sem texto, registra e não envia.
+    4xx → PermanentError (sem retentativa); 5xx/429/timeout → TransientError (a fila retenta)."""
+    to = _digits(event["channel_user_id"])
+    text = str(event.get("text") or "")
+    if event.get("template"):
+        if not text:
+            log.warning("wa_phone_template_sem_texto", lead_id=event.get("lead_id"), kind=event.get("kind"))
+            return None
+        log.info("wa_phone_template_como_texto", lead_id=event.get("lead_id"), kind=event.get("kind"))
+    ids: list[str | None] = []
+    async with _client() as c:
+        await _typing(c, to)
+        if event.get("document_url"):
+            filename = event.get("filename", "cotacao.pdf")
+            body = {"number": to, "mediatype": "document", "media": event["document_url"], "fileName": filename,
+                    "caption": text[:1000]}
+            if str(filename).lower().endswith(".pdf"):
+                body["mimetype"] = "application/pdf"
+            ids.append(await _post(c, f"/message/sendMedia/{_instance()}", body))
+        else:
+            for part in split_text(text):
+                ids.append(await _post(c, f"/message/sendText/{_instance()}", {"number": to, "text": part}))
+    msg_id = next((i for i in ids if i), None)
+    await bus.publish("delivery", {"channel": "whatsapp", "to": to, "id": msg_id})
+    return msg_id

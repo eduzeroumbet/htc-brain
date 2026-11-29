@@ -15,7 +15,7 @@ from typing import Any
 
 import structlog
 
-from brain.channels import dispatch, email as email_ch, whatsapp
+from brain.channels import dispatch, email as email_ch, whatsapp_send
 from brain.core import bus, consent, db, descadastro, guardrails, handoff, registry, retry
 from brain.settings import escalation_config, get_settings
 
@@ -255,7 +255,7 @@ async def handle_alert(alert: dict[str, Any]) -> None:
                         severity=alert.get("severity"))
         return
     prefix = {"critical": "🚨 ", "high": "⚠️ ", "medium": "• ", "low": ""}.get(alert.get("severity", "low"), "")
-    await whatsapp.send({"channel_user_id": s.ceo_whatsapp.lstrip("+"), "text": f"{prefix}{alert.get('text', '')}"[:4000], "kind": "ceo_alert"})
+    await whatsapp_send({"channel_user_id": s.ceo_whatsapp.lstrip("+"), "text": f"{prefix}{alert.get('text', '')}"[:4000], "kind": "ceo_alert"})
 
 
 def _policy(stream: str) -> retry.RetryPolicy:

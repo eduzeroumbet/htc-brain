@@ -63,6 +63,21 @@
 | Problema sem dono > prazo | `resolve_issues` falhou ou pessoal de resolução não respondeu | `/api/issues`; `POST /api/tasks/booking_payments/resolve_issues`; confira `RESOLVER_*` no `.env` |
 | A/R vencido sem lembrete | `receivables_alerts` sem rodar ou lead sem canal | `POST /api/tasks/finance/receivables_alerts`; veja `v_receivables_open` |
 
+## WhatsApp da Huda no telefone (Evolution API)
+
+Guia completo: `docs/WHATSAPP_TELEFONE.md`. Resumo:
+
+- Ligar: no `.env`, `WA_TRANSPORT=phone` com `EVOLUTION_API_KEY`, `EVOLUTION_WEBHOOK_TOKEN` e `HUDA_PHONE_NUMBER`; depois `make evolution-db`, `docker compose up -d evolution` e `make restart`.
+- Conectar ou reconectar: dashboard → WhatsApp no telefone (`/dashboard/whatsapp-telefone`): QR Code ou código de pareamento; "Reiniciar conexão" se travar.
+- Voltar para a Cloud API: `WA_TRANSPORT=cloud` no `.env` e `make restart`.
+- Com `phone`, a trava do Brasil (`WA_BR_DELIVERY_ENABLED`) não se aplica; com `cloud`, vale como sempre.
+
+| Sintoma | Causa provável | Ação |
+| --- | --- | --- |
+| Alerta "WhatsApp da Huda (telefone) desconectou" | celular sem internet, aparelho removido ou sessão expirada | confira o celular; na tela, "Reiniciar conexão"; se continuar desconectado, leia o QR de novo |
+| Mensagens chegam no celular mas a Huda não responde | webhook não configurado ou token diferente | `make logs` e procure `wa_phone_setup_ok`/`wa_phone_setup_failed`; confira `EVOLUTION_WEBHOOK_TOKEN`; `make restart` |
+| Tela mostra "Evolution indisponível" | serviço `evolution` parado ou database `evolution` inexistente | `docker compose ps evolution`; `make evolution-db`; `docker compose up -d evolution` |
+
 ## Segurança
 
 - `.env` só na máquina; backup do `.env` no gerenciador de senhas do CEO.

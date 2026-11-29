@@ -70,8 +70,11 @@ def market_from_phone(phone: str | None) -> tuple[str, str | None]:
 
 
 def br_paused(event: dict[str, Any]) -> bool:
-    """Guarda do Brasil: True = não chamar a Graph API para este envio WhatsApp."""
+    """Guarda do Brasil: True = não chamar a Graph API para este envio WhatsApp. Só vale na Cloud API:
+    com WA_TRANSPORT=phone (número num telefone) o +55 recebe normalmente."""
     s = get_settings()
+    if s.wa_transport.strip().lower() == "phone":
+        return False
     if s.wa_br_delivery_enabled or market_from_phone(event.get("channel_user_id"))[0] != "BR":
         return False
     if s.wa_br_block_scope == "proactive_only":

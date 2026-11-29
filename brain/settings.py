@@ -83,6 +83,14 @@ class Settings(BaseSettings):
     webchat_rate_limit_session: int = Field(60, alias="WEBCHAT_RATE_LIMIT_SESSION")      # requisições por sessão por janela
     webchat_rate_limit_session_window_s: int = Field(3600, alias="WEBCHAT_RATE_LIMIT_SESSION_WINDOW_SECONDS")
     huda_webhook_secret: str = Field("", alias="HUDA_WEBHOOK_SECRET")   # Huda (Manus/Evolution) → cérebro
+    # transporte do WhatsApp da Huda: cloud = WhatsApp Cloud API (Meta); phone = número num telefone via Evolution API
+    # (brain/channels/whatsapp_phone.py, docs/WHATSAPP_TELEFONE.md)
+    wa_transport: str = Field("cloud", alias="WA_TRANSPORT")                            # cloud | phone
+    evolution_url: str = Field("http://evolution:8080", alias="EVOLUTION_URL")
+    evolution_api_key: str = Field("", alias="EVOLUTION_API_KEY")                       # header apikey; vazio = não configura nada
+    evolution_instance: str = Field("huda", alias="EVOLUTION_INSTANCE")
+    evolution_webhook_token: str = Field("", alias="EVOLUTION_WEBHOOK_TOKEN")           # vazio = /webhooks/evolution recusa tudo
+    huda_phone_number: str = Field("", alias="HUDA_PHONE_NUMBER")                       # número público da Huda no telefone (só exibição)
     # HTC OS (painel da High Class, brain/integrations/htc_os.py): vazio = integração desligada, sem erro
     htc_os_url: str = Field("", alias="HTC_OS_URL")                     # ex.: https://higclass.llc (sem barra no fim)
     htc_os_hub_token: str = Field("", alias="HTC_OS_HUB_TOKEN")         # Bearer nos dois sentidos (ingest e /webhooks/htc-os/reply)

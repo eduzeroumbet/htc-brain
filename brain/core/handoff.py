@@ -19,7 +19,7 @@ from typing import Any
 import structlog
 
 from brain.channels import email as email_ch
-from brain.channels import whatsapp
+from brain.channels import whatsapp_phone, whatsapp_send
 from brain.core import consent, db
 from brain.integrations import htc_os
 from brain.settings import get_settings, handoff_config
@@ -278,9 +278,12 @@ async def _enviar_canal(canal: str, destino: str, assunto: str, texto: str) -> N
             raise RuntimeError("SMTP_HOST vazio")
         await email_ch.send({"channel_user_id": destino, "subject": assunto, "text": texto})
     else:
-        if not (s.wa_phone_number_id and s.wa_access_token):
+        if whatsapp_phone.phone_transport():
+            if not s.evolution_api_key:
+                raise RuntimeError("WhatsApp no telefone sem EVOLUTION_API_KEY")
+        elif not (s.wa_phone_number_id and s.wa_access_token):
             raise RuntimeError("WhatsApp Cloud API sem credenciais")
-        await whatsapp.send({"channel_user_id": destino.lstrip("+"), "text": f"{assunto}\n{texto}"[:4000], "kind": "team_alert"})
+        await whatsapp_send({"channel_user_id": destino.lstrip("+"), "text": f"{assunto}\n{texto}"[:4000], "kind": "team_alert"})
 
 
 async def _enviar(canal: str, para: list[str], assunto: str, texto: str) -> None:

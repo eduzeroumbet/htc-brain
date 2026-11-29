@@ -1,0 +1,133 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>WhatsApp da Huda no telefone</title>
+<style>
+  :root { --bg: #EFEDE6; --surface: #FFFFFF; --line: #DCD8CE; --ink: #14232B; --muted: #6B787E; --accent: #0E6E77;
+          --good: #2C7A4B; --warn: #B7791F; --bad: #B3372B; color-scheme: light; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #0F171C; --surface: #17232A; --line: #2B3A43; --ink: #E9EEF0; --muted: #8C9BA3; --accent: #43B4BE;
+            --good: #5CC486; --warn: #E0A53F; --bad: #EA7A6F; color-scheme: dark; }
+  }
+  * { box-sizing: border-box; }
+  body { background: var(--bg); color: var(--ink); font-family: system-ui, -apple-system, "Segoe UI", sans-serif; font-size: 15px; margin: 0; }
+  .wrap { max-width: 860px; margin: 0 auto; padding: 24px 20px 48px; }
+  h1 { font-size: 24px; margin: 0 0 4px; } h2 { font-size: 17px; margin: 0 0 10px; }
+  a { color: var(--accent); }
+  .card { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 18px; margin-top: 16px; }
+  .muted { color: var(--muted); }
+  .state { font-weight: 700; } .open { color: var(--good); } .connecting { color: var(--warn); } .close { color: var(--bad); }
+  .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; } @media (max-width: 720px) { .grid { grid-template-columns: 1fr; } }
+  #qr { width: 280px; height: 280px; background: #fff; border-radius: 8px; display: block; }
+  input { font: inherit; padding: 8px 10px; border: 1px solid var(--line); border-radius: 7px; width: 100%; background: var(--surface); color: var(--ink); }
+  button { font: inherit; font-weight: 600; padding: 8px 14px; border: 0; border-radius: 7px; background: var(--accent); color: #fff; cursor: pointer; margin-top: 8px; }
+  button.secondary { background: transparent; color: var(--ink); border: 1px solid var(--line); }
+  .code { font-family: ui-monospace, Menlo, monospace; font-size: 30px; letter-spacing: 4px; margin-top: 10px; }
+  ol { padding-left: 20px; margin: 6px 0; } li { margin: 3px 0; }
+  .err { color: var(--bad); }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <p><a href="/">Voltar ao dashboard</a></p>
+  <h1>WhatsApp da Huda no telefone</h1>
+  <p class="muted">Conexão pela Evolution API (WhatsApp Web, aparelho conectado). Atualiza sozinho a cada 20 s.</p>
+
+  <div class="card">
+    <h2>Estado</h2>
+    <p>Conexão: <span id="state" class="state">carregando</span></p>
+    <p>Número conectado: <span id="number">-</span> <span id="profile" class="muted"></span></p>
+    <p class="muted">Transporte ativo (WA_TRANSPORT): <span id="transport">-</span> · instância: <span id="instance">-</span> · número público da Huda: <span id="huda">-</span></p>
+    <p id="error" class="err"></p>
+    <button id="restart" class="secondary" type="button">Reiniciar conexão</button>
+    <span id="restartMsg" class="muted"></span>
+  </div>
+
+  <div class="grid">
+    <div class="card">
+      <h2>Conectar por QR Code</h2>
+      <ol>
+        <li>No celular da Huda, abra o WhatsApp (Business).</li>
+        <li>Toque em Aparelhos conectados e depois em Conectar aparelho.</li>
+        <li>Aponte a câmera para o QR Code abaixo.</li>
+      </ol>
+      <img id="qr" alt="QR Code da conexão" hidden>
+      <p id="qrEmpty" class="muted">Sem QR Code agora (já conectado ou aguardando a Evolution).</p>
+    </div>
+
+    <div class="card">
+      <h2>Conectar por código</h2>
+      <ol>
+        <li>Informe o número do celular com DDI, só dígitos (ex.: 971585153946).</li>
+        <li>No celular: Aparelhos conectados, Conectar aparelho, Conectar com número de telefone.</li>
+        <li>Digite no celular o código de 8 caracteres que aparecer aqui.</li>
+      </ol>
+      <form id="pairForm">
+        <input id="pairNumber" inputmode="numeric" autocomplete="off" placeholder="DDI + número" required>
+        <button type="submit">Gerar código</button>
+      </form>
+      <div id="pairCode" class="code"></div>
+      <p id="pairMsg" class="muted"></p>
+    </div>
+  </div>
+</div>
+<script>
+  const LABELS = { open: "conectado", connecting: "conectando", close: "desconectado" };
+  const $ = (id) => document.getElementById(id);
+
+  async function refresh() {
+    try {
+      const r = await fetch("/api/whatsapp-telefone/status", { credentials: "same-origin" });
+      if (!r.ok) throw new Error("HTTP " + r.status);
+      const s = await r.json();
+      const st = s.state || "desconhecido";
+      $("state").textContent = LABELS[st] || st;
+      $("state").className = "state " + (LABELS[st] ? st : "");
+      $("number").textContent = s.number ? "+" + s.number : "-";
+      $("profile").textContent = s.profile_name ? "(" + s.profile_name + ")" : "";
+      $("transport").textContent = s.transport || "-";
+      $("instance").textContent = s.instance || "-";
+      $("huda").textContent = s.huda_phone_number || "-";
+      $("error").textContent = s.error || (s.configured ? "" : "EVOLUTION_API_KEY não configurada no .env.");
+      const qr = typeof s.qr === "string" && s.qr.startsWith("data:image/") ? s.qr : null;
+      $("qr").hidden = !qr; $("qrEmpty").hidden = !!qr;
+      if (qr) $("qr").src = qr;
+    } catch (e) {
+      $("error").textContent = "Não consegui ler o estado: " + e.message;
+    }
+  }
+
+  $("pairForm").addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    $("pairCode").textContent = ""; $("pairMsg").textContent = "Pedindo o código...";
+    try {
+      const r = await fetch("/api/whatsapp-telefone/pairing-code", {
+        method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ number: $("pairNumber").value }) });
+      const b = await r.json();
+      if (!r.ok) throw new Error(b.detail || ("HTTP " + r.status));
+      $("pairCode").textContent = b.pairing_code || "";
+      $("pairMsg").textContent = b.pairing_code ? "Digite este código no celular. Ele expira em poucos minutos." : "A Evolution não devolveu código (o aparelho já pode estar conectado).";
+    } catch (e) {
+      $("pairMsg").textContent = "Falhou: " + e.message;
+    }
+  });
+
+  $("restart").addEventListener("click", async () => {
+    $("restartMsg").textContent = "Reiniciando...";
+    try {
+      const r = await fetch("/api/whatsapp-telefone/restart", { method: "POST", credentials: "same-origin" });
+      $("restartMsg").textContent = r.ok ? "Pedido enviado." : "Falhou (HTTP " + r.status + ").";
+    } catch (e) {
+      $("restartMsg").textContent = "Falhou: " + e.message;
+    }
+    setTimeout(refresh, 3000);
+  });
+
+  refresh();
+  setInterval(refresh, 20000);
+</script>
+</body>
+</html>

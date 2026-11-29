@@ -9,6 +9,7 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
 from brain.channels import delivery_failures as df
+from brain.channels import whatsapp_phone
 from brain.core import bus, consent, db, handoff, registry
 from brain.settings import agency_config, budgets_config, markets_config
 
@@ -42,6 +43,36 @@ async def kpis(days: int = 30) -> dict[str, Any]:
 async def delivery_failures(days: int = 30) -> dict[str, Any]:
     """Falhas permanentes de entrega: 130497 (wa_country_restricted) e Brasil pausado (wa_br_paused_by_flag), cada um no seu contador."""
     return await df.dashboard_counts(days)
+
+
+# ───────────────────────── WhatsApp da Huda no telefone (Evolution API) ─────────────────────────
+# Só leitura do estado, QR, código de pareamento e reiniciar. Não há rota para apagar instância nem para logout.
+
+class PairingRequest(BaseModel):
+    number: str
+
+
+@router.get("/whatsapp-telefone/status")
+async def whatsapp_telefone_status() -> dict[str, Any]:
+    return await whatsapp_phone.connection_status()
+
+
+@router.post("/whatsapp-telefone/pairing-code")
+async def whatsapp_telefone_pairing(body: PairingRequest) -> dict[str, Any]:
+    try:
+        return await whatsapp_phone.pairing_code(body.number)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from None
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(502, f"Evolution indisponível ({type(exc).__name__})") from None
+
+
+@router.post("/whatsapp-telefone/restart")
+async def whatsapp_telefone_restart() -> dict[str, Any]:
+    try:
+        return await whatsapp_phone.restart()
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(502, f"Evolution indisponível ({type(exc).__name__})") from None
 
 
 @router.get("/decisions")
