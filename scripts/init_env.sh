@@ -44,7 +44,7 @@ setv SECRETS_ROTATED_AT "{\"ANTHROPIC_API_KEY\":\"$(date +%F)\",\"JEV_API_KEY\":
 
 echo "== o que é seu (Enter para deixar em branco e preencher depois com: nano .env)"
 read -r -p "ANTHROPIC_API_KEY (sk-ant-...): " V; [ -n "$V" ] && setv ANTHROPIC_API_KEY "$V"
-read -r -p "JEV_API_KEY (jv_live_... ou vazio = modo degradado): " V; [ -n "$V" ] && setv JEV_API_KEY "$V"
+read -r -p "JEV_API_KEY (apikey_... do console.typesafe.ai ou vazio = modo degradado): " V; [ -n "$V" ] && setv JEV_API_KEY "$V"
 read -r -s -p "DASHBOARD_PASSWORD (login 'ceo' no dashboard; Enter = gerar uma): " V; echo
 if [ -z "$V" ]; then V="$(rnd 12)"; echo "   senha gerada: $V   ← guarde no gerenciador de senhas"; fi
 setv DASHBOARD_PASSWORD "$V"
