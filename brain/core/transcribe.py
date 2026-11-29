@@ -50,6 +50,13 @@ async def transcribe(audio: bytes, mime: str, language_hint: str | None = None) 
         return (r.json().get("text") or "").strip() or None
 
 
+async def audio_bytes_to_text(audio: bytes, mime: str = "audio/ogg", language_hint: str | None = None) -> str | None:
+    """Áudio já baixado (ex.: base64 da Evolution API, WhatsApp no telefone) → texto. Vazio ou > 25 MB → None."""
+    if not audio or len(audio) > 25 * 1024 * 1024:
+        return None
+    return await transcribe(audio, mime or "audio/ogg", language_hint)
+
+
 async def whatsapp_audio_to_text(media_id: str, language_hint: str | None = None) -> str | None:
     got = await download_whatsapp_media(media_id)
     if not got:

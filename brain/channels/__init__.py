@@ -19,13 +19,21 @@ from typing import Any
 import structlog
 
 from brain.channels import email as email_ch
-from brain.channels import delivery_failures, meta_dm, telegram, webchat, whatsapp
+from brain.channels import delivery_failures, meta_dm, telegram, webchat, whatsapp, whatsapp_phone
 from brain.core import consent
 
 log = structlog.get_logger(__name__)
 
+
+async def whatsapp_send(event: dict[str, Any]) -> str | None:
+    """Despachante do WhatsApp: WA_TRANSPORT=phone → telefone (Evolution API); senão Cloud API (padrão)."""
+    if whatsapp_phone.phone_transport():
+        return await whatsapp_phone.send(event)
+    return await whatsapp.send(event)
+
+
 SENDERS = {
-    "whatsapp": whatsapp.send,
+    "whatsapp": whatsapp_send,
     "instagram": meta_dm.send_instagram,
     "messenger": meta_dm.send_messenger,
     "telegram": telegram.send,
@@ -44,7 +52,7 @@ async def dispatch(event: dict[str, Any]) -> None:
                     purpose=event.get("purpose") or "unclassified", template=bool(event.get("template")), reason=motivo)
         return
     if event["channel"] == "whatsapp" and delivery_failures.br_paused(event):
-        # Brasil pausado (WA_BR_DELIVERY_ENABLED=false): não chama a Graph API; registra e oferece outro canal
+        # Brasil pausado (WA_BR_DELIVERY_ENABLED=false, só na Cloud API): não chama a Graph API; registra e oferece outro canal
         await delivery_failures.handle_permanent_failure(
             category=delivery_failures.CAT_BR_PAUSED, source="guard", to=event["channel_user_id"],
             ref=delivery_failures.outbound_ref(event), lead_id=event.get("lead_id"))

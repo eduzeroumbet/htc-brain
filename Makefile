@@ -1,4 +1,4 @@
-.PHONY: up down restart logs migrate seed evals shell psql telegram-webhook purge-pii backup status ingest-knowledge sync-renewals check jev-smoke
+.PHONY: up down restart logs migrate evolution-db seed evals shell psql telegram-webhook purge-pii backup status ingest-knowledge sync-renewals check jev-smoke
 
 COMPOSE ?= docker compose
 
@@ -22,6 +22,14 @@ migrate:       ## aplica as migrações SQL (idempotente)
 	$(COMPOSE) exec -T postgres sh -c 'for f in /migrations/*.sql; do echo "== $$f"; psql -v ON_ERROR_STOP=1 -U $$POSTGRES_USER -d $$POSTGRES_DB -f $$f; done'
 	$(COMPOSE) exec -T postgres psql -U $$(grep ^POSTGRES_USER .env | cut -d= -f2) -d postgres -c "CREATE DATABASE chatwoot" 2>/dev/null || true
 	$(COMPOSE) exec -T postgres psql -U $$(grep ^POSTGRES_USER .env | cut -d= -f2) -d postgres -c "CREATE DATABASE langfuse" 2>/dev/null || true
+
+evolution-db:  ## cria o database "evolution" (WhatsApp no telefone) se não existir (idempotente)
+	@U=$$(grep ^POSTGRES_USER .env | cut -d= -f2); U=$${U:-brain}; \
+	if $(COMPOSE) exec -T postgres psql -U $$U -d postgres -tAc "SELECT 1 FROM pg_database WHERE datname = 'evolution'" | grep -q 1; then \
+		echo "database evolution já existe"; \
+	else \
+		$(COMPOSE) exec -T postgres psql -v ON_ERROR_STOP=1 -U $$U -d postgres -c "CREATE DATABASE evolution" && echo "database evolution criado"; \
+	fi
 
 seed:          ## dados de demonstração (leads, reservas, KPIs) para ver o dashboard vivo
 	$(COMPOSE) exec brain python -m scripts.seed_demo

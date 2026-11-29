@@ -15,6 +15,7 @@ from brain.settings import get_settings
 
 log = structlog.get_logger(__name__)
 GRAPH = "https://graph.facebook.com/v21.0"
+AUDIO_FALLBACK = "[áudio recebido — transcrição indisponível: peça com jeito para escrever ou resuma o que entendeu]"
 
 
 def verify_signature(body: bytes, signature_header: str | None) -> bool:
@@ -66,7 +67,7 @@ async def handle_webhook(payload: dict[str, Any]) -> int:
                     media = msg[t].get("id")
                     from brain.core.transcribe import whatsapp_audio_to_text
                     transcript = await whatsapp_audio_to_text(media)
-                    text = f"[áudio do cliente, transcrito] {transcript}" if transcript else "[áudio recebido — transcrição indisponível: peça com jeito para escrever ou resuma o que entendeu]"
+                    text = f"[áudio do cliente, transcrito] {transcript}" if transcript else AUDIO_FALLBACK
                 elif t in ("image", "document", "video"):
                     media = msg[t].get("id")
                     text = msg[t].get("caption", "") or f"[{t} recebido]"
