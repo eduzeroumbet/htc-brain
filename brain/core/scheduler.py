@@ -14,6 +14,7 @@ Prospecção
 Atendimento
   evento inbound (Jev → consultor) · */15min Concierge em viagem · follow-ups D+1/3/7 pela fila
   */60s transbordo para humano (alertas pendentes, atendido, SLA vencido → escalonamento)
+  */60s HTC OS — reenvia ao painel os eventos que falharam (htc_os_outbox)
 Operacional
   */30min confirma reservas e emite · */15min resolve problemas · 09:00 catálogo/preços · 18:00 campo de amanhã (motoristas, guias, resolução)
   Seg 08:30 frota · último dia 17:00 folha motoristas · Ter 09:30 renovações · 08:15 presentes
@@ -40,6 +41,7 @@ from apscheduler.triggers.cron import CronTrigger
 from apscheduler.triggers.interval import IntervalTrigger
 
 from brain.core import bus, consent, db, handoff
+from brain.integrations import htc_os
 from brain.settings import active_markets, agency_config
 
 log = structlog.get_logger(__name__)
@@ -106,6 +108,7 @@ def build() -> AsyncIOScheduler:
     s.add_job(enqueue, IntervalTrigger(minutes=15), args=["concierge", "in_trip_sweep"], id="concierge")
     s.add_job(enqueue, IntervalTrigger(minutes=5), args=["consultant", "proposal_desk"], id="proposal_desk")   # promessa de 30 min
     s.add_job(handoff.varrer, IntervalTrigger(seconds=60), id="handoff_sweep")   # transbordo: alerta ≤ 1 min, atendido, SLA vencido
+    s.add_job(htc_os.reprocessar, IntervalTrigger(seconds=60), id="htc_os_outbox")   # painel HTC OS: reenvia o que falhou (desligado sem HTC_OS_URL)
     s.add_job(enqueue, IntervalTrigger(seconds=60), args=["_channels", "poll_email"], id="poll_email")
 
     # HCTE — campo e administração

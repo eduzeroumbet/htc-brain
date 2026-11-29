@@ -1,4 +1,4 @@
-"""Handoff humano: abre caso no Chatwoot, registra escalonamento, avisa o CEO."""
+"""Handoff humano: abre caso no Chatwoot, registra escalonamento, avisa o CEO. ask_team: pergunta à equipe pelo HTC OS."""
 from __future__ import annotations
 
 from typing import Any
@@ -6,6 +6,7 @@ from typing import Any
 import httpx
 
 from brain.core import bus, db
+from brain.integrations import htc_os
 from brain.settings import escalation_config, get_settings
 from brain.tools import create_sdk_mcp_server, err, ok, tool
 
@@ -55,8 +56,33 @@ async def escalate_to_human(args: dict[str, Any]) -> dict[str, Any]:
     if trig.get("notify_ceo"):
         await bus.publish(bus.ALERTS, {"kind": "escalation", "severity": trig["severity"], "text": text,
                                        "call": bool(trig.get("call_ceo")), "escalation_id": str(row["id"])})  # type: ignore[index]
+    htc_os.ao_transbordar(args["lead_id"], args.get("conversation_id"), ref=f"escalation:{row['id']}", trigger=trig["id"],  # type: ignore[index]
+                          severity=trig["severity"], suggested_action=args.get("suggested_action"), summary=args["summary"])
     return ok({"escalation_id": str(row["id"]), "chatwoot_conversation_id": cw_id, "sla_minutes": trig["sla_minutes"],  # type: ignore[index]
                "ai_reply_before_handoff": trig.get("ai_reply_before_handoff", "")})
+
+
+ASK_TEAM_INSTRUCTION = ("Diga ao cliente, no idioma e no tom da conversa, que você vai confirmar esse ponto com a equipe e já retorna. "
+                        "Não prometa prazo exato, não invente o dado que falta e continue ajudando com o que você já sabe.")
+
+
+@tool("ask_team", "Pergunta à equipe algo que você não sabe e precisa para continuar (preço fechado, disponibilidade, confirmação de fornecedor ou de reserva, regra que a base não tem). A resposta da equipe volta para você na conversa. Devolve o que dizer ao cliente agora.", {"lead_id": str, "conversation_id": str, "question": str, "context": str})
+async def ask_team(args: dict[str, Any]) -> dict[str, Any]:
+    question = (args.get("question") or "").strip()
+    if not question:
+        return err("question obrigatória")
+    lead = await db.fetchrow("SELECT id FROM leads WHERE id = $1", args["lead_id"])
+    if not lead:
+        return err("lead não encontrado")
+    request_id = htc_os.pedir_equipe(args["lead_id"], args.get("conversation_id"), question, args.get("context"))
+    if request_id is None and args.get("conversation_id"):
+        # HTC OS desligado: a pergunta não pode se perder → transbordo "pedido de humano" com alerta à equipe (e-mail/WhatsApp)
+        from brain.core import handoff as transbordo
+        ev = await transbordo.registrar(args["conversation_id"], args["lead_id"],
+                                        {"trigger": "human_request", "detected_by": "ask_team", "details": {"source": "ask_team"}})
+        if ev["novo"]:
+            transbordo.alertar_em_segundo_plano(ev["id"])
+    return ok({"request_id": request_id, "client_instruction": ASK_TEAM_INSTRUCTION})
 
 
 @tool("request_ceo_decision", "Registra uma decisão que só o CEO pode tomar (desconto acima do limite, novo fornecedor, aumento de orçamento...). Retorna id; o dashboard mostra para aprovar/recusar.", {"kind": str, "context": str, "recommendation": str, "amount_usd": float, "market_code": str, "requested_by": str})
@@ -77,4 +103,4 @@ async def notify_ceo(args: dict[str, Any]) -> dict[str, Any]:
 
 
 def server():
-    return create_sdk_mcp_server(SERVER, "1.0.0", [escalate_to_human, request_ceo_decision, notify_ceo])
+    return create_sdk_mcp_server(SERVER, "1.0.0", [escalate_to_human, ask_team, request_ceo_decision, notify_ceo])

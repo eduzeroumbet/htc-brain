@@ -18,6 +18,7 @@ logsafe.configure()  # redação de segredos em todo log, antes de qualquer mód
 from brain.channels import huda, meta_dm, telegram, webchat, whatsapp  # noqa: E402
 from brain.core import db, orchestrator, panel_auth, payment_webhook, scheduler  # noqa: E402
 from brain.dashboard.api import router as dashboard_router  # noqa: E402
+from brain.integrations import htc_os  # noqa: E402
 from brain.settings import get_settings  # noqa: E402
 
 log = structlog.get_logger(__name__)
@@ -212,6 +213,23 @@ async def huda_webhook(request: Request) -> dict:
     if not huda.verify(request.headers.get("X-Huda-Token")):
         raise HTTPException(401)
     return await huda.handle(await request.json())
+
+
+# ───────────────────────── HTC OS (painel da High Class): resposta da equipe ─────────────────────────
+@app.post("/webhooks/htc-os/reply")
+async def htc_os_reply(request: Request) -> Response:
+    """Authorization: Bearer HTC_OS_HUB_TOKEN (tempo constante). Idempotente por request_id; 409 fora da janela de 24 h ou descadastrado."""
+    import json as _json
+    if not htc_os.verificar_token(request.headers.get("Authorization")):
+        raise HTTPException(401)
+    try:
+        body = await request.json()
+    except ValueError:
+        body = None
+    if not isinstance(body, dict):
+        raise HTTPException(400)
+    status, out = await htc_os.responder(body)
+    return Response(content=_json.dumps(out, ensure_ascii=False), status_code=status, media_type="application/json")
 
 
 # ───────────────────────── Webchat ─────────────────────────

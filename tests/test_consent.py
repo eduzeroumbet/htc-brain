@@ -247,6 +247,8 @@ def store(monkeypatch: pytest.MonkeyPatch) -> FakeStore:
         s.sent.append(event)
 
     monkeypatch.setitem(channels.SENDERS, "whatsapp", fake_send)
+    # os números de teste são +55: a pausa do Brasil (WA_BR_DELIVERY_ENABLED, testada em tests/delivery) não é o assunto aqui
+    monkeypatch.setattr(channels.delivery_failures, "br_paused", lambda event: False)
     return s
 
 

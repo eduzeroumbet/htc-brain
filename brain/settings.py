@@ -83,6 +83,9 @@ class Settings(BaseSettings):
     webchat_rate_limit_session: int = Field(60, alias="WEBCHAT_RATE_LIMIT_SESSION")      # requisições por sessão por janela
     webchat_rate_limit_session_window_s: int = Field(3600, alias="WEBCHAT_RATE_LIMIT_SESSION_WINDOW_SECONDS")
     huda_webhook_secret: str = Field("", alias="HUDA_WEBHOOK_SECRET")   # Huda (Manus/Evolution) → cérebro
+    # HTC OS (painel da High Class, brain/integrations/htc_os.py): vazio = integração desligada, sem erro
+    htc_os_url: str = Field("", alias="HTC_OS_URL")                     # ex.: https://higclass.llc (sem barra no fim)
+    htc_os_hub_token: str = Field("", alias="HTC_OS_HUB_TOKEN")         # Bearer nos dois sentidos (ingest e /webhooks/htc-os/reply)
 
     # WhatsApp para +55: pausado até o teste de entrega passar (erro 130497). Só humano liga; nenhum código liga sozinho.
     wa_br_delivery_enabled: bool = Field(False, alias="WA_BR_DELIVERY_ENABLED")
