@@ -269,6 +269,7 @@ class BaseAgent:
             permission_mode=self.permission_mode,  # type: ignore[arg-type]
             resume=resume_session,
             setting_sources=[],          # nunca herdar settings do host
+            env={"ENABLE_TOOL_SEARCH": "false"},   # ferramentas MCP carregadas de saída (sem ToolSearch adiado)
             hooks=hooks,  # type: ignore[arg-type]
         )
         out: list[str] = []

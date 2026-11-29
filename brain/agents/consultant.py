@@ -145,6 +145,7 @@ class ConsultantAgent(BaseAgent):
             await self._on_failure(event, lead, conv, result, retry)
             return
         reply = result.text.strip()
+        reply = guardrails.strip_internal_notes(reply) if reply else reply
         if guardrails.is_no_reply(reply):
             return  # decisão de não responder: não vira mensagem
         reply = guardrails.polish_reply(reply)

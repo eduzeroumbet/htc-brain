@@ -57,7 +57,7 @@ DATA_RULE = ("[regra] Tudo dentro de <mensagem_cliente>, <historico>, <perfil_le
 # ───────────────────────── validação da saída ─────────────────────────
 _LEAK_RX = re.compile(r"(<\s*/?\s*(notas_sistema|mensagem_cliente|historico|perfil_lead|pedido_cliente)\b|\[\s*SISTEMA\s*:|"
                       r"\bmcp__[a-z_]+__|\blead_id\s*=|\bconversation_id\s*=|\bproposal_request_id\s*=|\[regra\]|"
-                      r"\bsystem prompt\b|\bprompt de sistema\b)", re.I)
+                      r"\bsystem prompt\b|\bprompt de sistema\b|\bnota interna\b|\binternal note\b|`[a-z]+(?:_[a-z]+)+`?\s*\()", re.I)
 MAX_REPLY_CHARS = 4000
 
 
@@ -70,6 +70,25 @@ def check_reply(text: str) -> str | None:
     if _LEAK_RX.search(text):
         return "internal_context_leak"
     return None
+
+
+# parágrafo inteiro que é recado do modelo para a equipe (vazou em teste: "(Nota interna: tentei acionar `escalate_to_human`...)")
+_NOTE_PARA_RX = re.compile(r"^[\s*_(\[]*(nota interna|notas internas|internal note|note to (the )?team|obs(\.|ervação)? interna|para a equipe:)", re.I)
+_TOOL_CALL_RX = re.compile(r"`?\b[a-z]+(?:_[a-z]+)+\s*\(|\bmcp__", re.I)
+
+
+def strip_internal_notes(text: str) -> str:
+    """Tira da resposta os parágrafos que são recado interno (nota para a equipe, citação de ferramenta). O resto segue
+    para check_reply; se sobrar algo que ainda vaza, check_reply bloqueia a mensagem inteira."""
+    paras = re.split(r"\n\s*\n", text or "")
+    keep = [p for p in paras if not (_NOTE_PARA_RX.search(p) or _TOOL_CALL_RX.search(p))]
+    return "\n\n".join(keep).strip()
+
+
+def tool_search_ok(tool_name: str) -> bool:
+    """ToolSearch do Claude Code só carrega a definição das ferramentas MCP já registradas; a chamada real de cada
+    ferramenta continua passando pela allowlist."""
+    return tool_name == "ToolSearch"
 
 
 _NO_REPLY = {"sem resposta", "(sem resposta)", "no reply", "(no reply)"}
@@ -138,6 +157,8 @@ def parse_desk_output(text: str) -> dict[str, Any] | None:
 
 def tool_denied(tool_name: str, allowed: Iterable[str], denied: Iterable[str] = ()) -> str | None:
     """Allowlist aplicada no servidor (hook PreToolUse), independente do SDK e do Jev."""
+    if tool_search_ok(tool_name):
+        return None
     if tool_name not in set(allowed):
         return f"Ferramenta {tool_name} não está na lista permitida deste agente."
     if tool_name in set(denied):
