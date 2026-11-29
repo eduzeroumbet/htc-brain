@@ -92,6 +92,18 @@ triggers:
     ai_reply_before_handoff: >
       Diz que vai confirmar com a equipe para não passar informação errada e dá prazo.
 
+  # aberto pelo código (brain/agents/consultant.py), não pelo roteador: o agente falhou na mensagem e nas 2 novas tentativas
+  - id: agent_failure
+    label: "Falha do agente (cliente sem resposta)"
+    severity: high
+    sla_minutes: 60
+    notify_ceo: true
+    conditions:
+      any:
+        - consultant_failed_retries: 2                   # tentativa original + 2 min + 10 min
+    ai_reply_before_handoff: >
+      Vou pedir para a equipe de Dubai te responder pessoalmente, já já alguém fala com você.
+
   # ───────── gatilhos de negócio (HCTE): não são emergência, mas só a CEO decide ─────────
   - id: business_decision
     label: "Decisão de negócio (MICE, contrato anual, imprensa, influenciador)"

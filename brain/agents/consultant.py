@@ -1,6 +1,7 @@
 """Consultor de mercado — o único agente que fala com clientes. Uma persona por idioma (config/markets)."""
 from __future__ import annotations
 
+import asyncio
 import json
 import time
 from typing import Any
@@ -8,12 +9,17 @@ from typing import Any
 import structlog
 
 from brain.core import bus, consent, db, guardrails, jev, lease
-from brain.core.agent_base import RISKY_TOOLS, BaseAgent
+from brain.core.agent_base import RISKY_TOOLS, AgentResult, BaseAgent
 from brain.core.prompts import fill_agency_placeholders
 from brain.integrations import htc_os
-from brain.tools import catalog, crm, handoff, knowledge, names, payments, quotes
+from brain.settings import escalation_config
+from brain.tools import call_tool, catalog, crm, handoff, knowledge, names, payments, quotes
 
 log = structlog.get_logger(__name__)
+
+WAIT_NOTICE = "Recebi sua mensagem e já estou verificando. Volto em instantes."
+RETRY_DELAYS_S = (120, 600)   # falha do agente: nova tentativa da mesma mensagem em 2 min (retry=1) e 10 min (retry=2)
+_tarefas: set[asyncio.Task] = set()
 
 
 class ConsultantAgent(BaseAgent):
@@ -43,13 +49,14 @@ class ConsultantAgent(BaseAgent):
                                     phone=event.get("phone"), email=event.get("email"))
         conv = await db.open_conversation(str(lead["id"]), event["channel"])
         brief = event.get("team_brief")   # resposta da equipe pelo HTC OS (team_brief): não é mensagem do cliente
+        retry = int(event.get("retry") or 0)   # nova tentativa após falha do agente: a mensagem já está registrada
         if not brief:
-            await db.log_message(str(conv["id"]), "in", "client", event.get("text", ""), channel_message_id=event.get("message_id"),
-                                 language=triage.get("language"), intent=triage.get("intent"), sentiment=triage.get("sentiment"),
-                                 jev={k: triage.get(k) for k in ("engine", "urgency", "confidence", "flags", "jev_raw")})
-            # debounce: se o cliente mandou outra mensagem logo em seguida, quem responde é a última (com o histórico completo)
-            import asyncio as _asyncio
-            await _asyncio.sleep(6)
+            if not retry:
+                await db.log_message(str(conv["id"]), "in", "client", event.get("text", ""), channel_message_id=event.get("message_id"),
+                                     language=triage.get("language"), intent=triage.get("intent"), sentiment=triage.get("sentiment"),
+                                     jev={k: triage.get(k) for k in ("engine", "urgency", "confidence", "flags", "jev_raw")})
+                # debounce: se o cliente mandou outra mensagem logo em seguida, quem responde é a última (com o histórico completo)
+                await asyncio.sleep(6)
             newer = await db.fetchrow("SELECT count(*) AS n FROM messages WHERE conversation_id = $1 AND direction = 'in' AND created_at > (SELECT max(created_at) FROM messages WHERE conversation_id = $1 AND direction = 'in' AND body = $2)", str(conv["id"]), event.get("text", ""))
             if int((newer or {}).get("n", 0)) > 0:
                 return
@@ -75,7 +82,11 @@ class ConsultantAgent(BaseAgent):
         # histórico recente e perfil sempre no prompt: a conversa não pode depender da sessão do SDK (ela se perde em restarts)
         history = await db.fetch("SELECT direction, author, body, created_at FROM messages WHERE conversation_id = $1 ORDER BY created_at DESC LIMIT 14", str(conv["id"]))
         history = [h for h in reversed(history) if h.get("body")]
-        if not brief:
+        if retry and not brief:   # a mensagem atual pode não ser a última (aviso de espera depois): tira a última igual a ela
+            idx = max((i for i, h in enumerate(history) if h["direction"] == "in" and h["body"] == event.get("text", "")), default=None)
+            if idx is not None:
+                history.pop(idx)
+        elif not brief:
             history = history[:-1]  # a última é a mensagem atual
         hist_txt = "\n".join(f"{'CLIENTE' if h['direction'] == 'in' else 'VOCÊ'} ({h['created_at']:%d/%m %H:%M}): {h['body'][:600]}" for h in history) or "(nenhuma — primeira mensagem)"
         profile = {k: lead.get(k) for k in ("display_name", "stage", "segment", "travel_dates", "pax_adults", "pax_children", "occasion", "budget_usd_min", "budget_usd_max", "notes") if lead.get(k) is not None}
@@ -109,12 +120,15 @@ class ConsultantAgent(BaseAgent):
         result = await self.run(user_prompt, market_code=market_code, trigger="event",
                                 resume_session=conv.get("agent_session_id"),
                                 deny_tools=RISKY_TOOLS if flags.get("injection") else ())
-        reply = result.text.strip() if result.status == "ok" else fill_agency_placeholders(
-            "Recebi sua mensagem e já estou verificando. Volto em instantes.")
+        if result.status != "ok":
+            await self._on_failure(event, lead, conv, result, retry)
+            return
+        reply = result.text.strip()
+        if guardrails.is_no_reply(reply):
+            return  # decisão de não responder: não vira mensagem
+        reply = guardrails.polish_reply(reply)
         if not reply:
             reply = "Um momento, estou verificando isso para você."
-        if reply.strip().lower() in {"(sem resposta)", "sem resposta", "(no reply)", "👍", "-", "."} or (reply.startswith("(") and reply.endswith(")") and len(reply) < 40):
-            return  # decisão de não responder: não vira mensagem
         blocked = guardrails.check_reply(reply)
         if blocked:  # saída validada antes de ir ao cliente: nada de contexto interno, marcadores ou nomes de ferramenta
             log.warning("reply_blocked", reason=blocked, lead=str(lead["id"])[:8], chars=len(reply))
@@ -125,13 +139,56 @@ class ConsultantAgent(BaseAgent):
         if conv.get("first_response_ms") is None:
             await db.execute("UPDATE conversations SET first_response_ms = $2 WHERE id = $1", str(conv["id"]),
                              int((time.perf_counter() - t0) * 1000))
+        await self._send(event, lead, conv, reply, result)
+        await self._score_lead(str(lead["id"]), str(conv["id"]))
+
+    async def _send(self, event: dict[str, Any], lead: dict[str, Any], conv: dict[str, Any], reply: str, result: AgentResult) -> None:
         await db.log_message(str(conv["id"]), "out", "ai:consultant", reply, tokens_in=result.tokens_in,
                              tokens_out=result.tokens_out, cost_usd=result.cost_usd)
         await bus.publish(bus.OUTBOUND, {"channel": event["channel"], "channel_user_id": event["channel_user_id"],
                                          "text": reply, "lead_id": str(lead["id"]), "conversation_id": str(conv["id"]),
                                          "reply_to": event.get("message_id")})
         htc_os.ao_trocar(str(lead["id"]), str(conv["id"]), event.get("text", ""), reply)   # painel HTC OS (segundo plano)
-        await self._score_lead(str(lead["id"]), str(conv["id"]))
+
+    async def _on_failure(self, event: dict[str, Any], lead: dict[str, Any], conv: dict[str, Any], result: AgentResult, retry: int) -> None:
+        """Agente falhou (erro, timeout, orçamento): o cliente nunca fica só com o aviso de espera.
+        retry 0 → aviso (uma vez por conversa) + nova tentativa em 2 min; retry 1 → nova tentativa em 10 min;
+        retry 2 → transbordo humano 'agent_failure' e mensagem-ponte ao cliente."""
+        lead_id, conv_id = str(lead["id"]), str(conv["id"])
+        log.warning("consultant_failed_retry", retry=retry, lead=lead_id[:8], status=result.status, error=(result.error or "")[:200])
+        if retry < len(RETRY_DELAYS_S):
+            if not retry:
+                notice = fill_agency_placeholders(WAIT_NOTICE)
+                last_out = await db.fetchrow("SELECT body FROM messages WHERE conversation_id = $1 AND direction = 'out' "
+                                             "ORDER BY created_at DESC LIMIT 1", conv_id)
+                if (last_out or {}).get("body") != notice:
+                    await self._send(event, lead, conv, notice, result)
+            self._schedule_retry(event, retry + 1)
+            return
+        trig = next((t for t in escalation_config()["triggers"] if t["id"] == "agent_failure"), {})
+        try:
+            await call_tool(handoff.escalate_to_human, {
+                "lead_id": lead_id, "conversation_id": conv_id, "trigger_id": "agent_failure",
+                "summary": f"A Huda falhou 3 vezes seguidas ao responder ({result.status}). Última mensagem do cliente: {event.get('text', '')[:300]}",
+                "suggested_action": "Responder o cliente pessoalmente e pedir ao SysOps para verificar o agente."})
+        except Exception as exc:  # noqa: BLE001 — a mensagem-ponte sai mesmo assim
+            log.error("consultant_failure_handoff_failed", lead=lead_id[:8], error=f"{type(exc).__name__}: {exc}"[:300])
+        bridge = (trig.get("ai_reply_before_handoff") or "").strip()
+        if bridge:
+            await self._send(event, lead, conv, bridge, result)
+
+    def _schedule_retry(self, event: dict[str, Any], retry: int) -> None:
+        """Tarefa de fundo: espera e republica o evento original em bus.INBOUND com retry (o orquestrador refaz a triagem e as notas)."""
+        delay = RETRY_DELAYS_S[retry - 1]
+        again = {**{k: v for k, v in event.items() if k != "system_notes"}, "retry": retry}
+
+        async def _later() -> None:
+            await asyncio.sleep(delay)
+            await bus.publish(bus.INBOUND, again)
+
+        task = asyncio.create_task(_later(), name=f"consultant_retry:{retry}")
+        _tarefas.add(task)
+        task.add_done_callback(_tarefas.discard)
 
     async def team_brief(self, lead_id: str, text: str) -> None:
         """Resposta da equipe vinda do HTC OS no modo "brief": a Huda redige ao cliente no tom dela e envia pelo fluxo normal."""
@@ -184,7 +241,7 @@ class ConsultantAgent(BaseAgent):
                 log.warning("proposal_fenced_out", request=ls.request_id[:8], token=ls.token)   # outro worker assumiu: não envia
                 out.append(f"{ls.request_id[:8]}: descartada (lease perdido)")
                 continue
-            msg = data["message"]
+            msg = "" if guardrails.is_no_reply(data["message"]) else guardrails.polish_reply(data["message"])
             if msg:
                 await bus.publish(bus.OUTBOUND, {"channel": r["channel"], "channel_user_id": r["channel_user_id"], "text": msg, "lead_id": str(r["lead_id"]), "conversation_id": str(r["conversation_id"]) if r.get("conversation_id") else None})
                 if r.get("conversation_id"):
@@ -237,8 +294,9 @@ class ConsultantAgent(BaseAgent):
             f"[contexto] lead_id={lead_id} conversation_id={conv['id']} follow-up agendado. Nota: {note}\n"
             "Escreva UMA mensagem curta de follow-up, útil (uma dica ou oferta concreta), no idioma do lead, sem pressão.",
             market_code=lead["market_code"], trigger="cron", resume_session=conv.get("agent_session_id"))
-        if result.status == "ok" and result.text.strip():
-            await db.log_message(str(conv["id"]), "out", "ai:consultant", result.text.strip(), cost_usd=result.cost_usd)
+        text = "" if result.status != "ok" or guardrails.is_no_reply(result.text) else guardrails.polish_reply(result.text)
+        if text:
+            await db.log_message(str(conv["id"]), "out", "ai:consultant", text, cost_usd=result.cost_usd)
             await bus.publish(bus.OUTBOUND, {"channel": lead["channel"], "channel_user_id": lead["channel_user_id"],
-                                             "text": result.text.strip(), "lead_id": lead_id, "template_required": True,
+                                             "text": text, "lead_id": lead_id, "template_required": True,
                                              "purpose": "marketing"})

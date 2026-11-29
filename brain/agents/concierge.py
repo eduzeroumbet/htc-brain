@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from brain.core import bus, db, jev
+from brain.core import bus, db, guardrails, jev
 from brain.core.agent_base import BaseAgent
 from brain.tools import catalog, crm, handoff, knowledge, names, ops
 
@@ -44,6 +44,9 @@ class ConciergeAgent(BaseAgent):
         if m:
             try:
                 for msg in json.loads(m.group(0)):
+                    if guardrails.is_no_reply(msg.get("text") or ""):
+                        continue
+                    msg = {**msg, "text": guardrails.polish_reply(msg["text"])}
                     if await bus.rate_limit(f"concierge:{msg['lead_id']}", limit=3, window_s=24 * 3600):
                         await bus.publish(bus.OUTBOUND, {**msg, "author": "ai:concierge"})
             except json.JSONDecodeError:

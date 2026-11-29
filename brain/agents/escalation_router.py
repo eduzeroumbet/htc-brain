@@ -8,7 +8,7 @@ from typing import Any
 
 import structlog
 
-from brain.core import jev
+from brain.core import db, jev
 from brain.core.agent_base import BaseAgent
 from brain.settings import escalation_config, markets_config
 
@@ -20,7 +20,20 @@ ENGLISH_HINTS = {"GB": ["£", "half term", "half-term", "manchester", "heathrow"
                  "IN": ["₹", "rs.", "lakh", "diwali", "mumbai", "delhi", "bangalore", "hyderabad", "chennai", "kolkata", "veg", "jain"],
                  "US": ["$", "thanksgiving", "spring break", "nyc", "new york", "texas", "california", "florida"]}
 SCRIPT_LANG = [(re.compile(r"[؀-ۿ]"), "ar"), (re.compile(r"[Ѐ-ӿ]"), "ru"), (re.compile(r"[ऀ-ॿ]"), "hi"),
-               (re.compile(r"\b(você|obrigad[oa]|quanto|viagem|pacote|gostaria)\b", re.I), "pt"), (re.compile(r"\b(ich|wir|möchte|bitte|danke|reise)\b", re.I), "de")]
+               (re.compile(r"\b(olá|ola|você|voce|não|nao|obrigad[oa]?|quero|quanto|viagem|pacote|gostaria|bom dia|boa tarde|roteiro)\b", re.I), "pt"),
+               (re.compile(r"\b(hallo|ich|wir|nicht|möchte|bitte|danke|reise|guten)\b", re.I), "de")]
+# DDI do número (E.164 sem "+") → mercado; o mais longo primeiro (966 antes de 9…, 7 só depois dos de 2–3 dígitos)
+PHONE_PREFIX_MARKET = sorted({"55": "BR", "91": "IN", "966": "SA", "971": "SA", "965": "SA", "974": "SA", "973": "SA", "968": "SA",
+                              "44": "GB", "7": "RU", "49": "DE", "43": "DE", "41": "DE", "1": "US"}.items(), key=lambda kv: -len(kv[0]))
+PHONE_CHANNELS = ("whatsapp",)   # canal "huda" não gera evento inbound (brain/channels/huda.py só grava leads)
+
+
+def market_from_phone(number: str | None) -> str | None:
+    """Mercado pelo DDI do telefone (channel_user_id do WhatsApp: só dígitos, com ou sem "+"). Desconhecido → None."""
+    digits = re.sub(r"\D", "", number or "")
+    if len(digits) < 8:
+        return None
+    return next((m for p, m in PHONE_PREFIX_MARKET if digits.startswith(p)), None)
 
 
 class EscalationRouterAgent(BaseAgent):
@@ -103,11 +116,17 @@ class EscalationRouterAgent(BaseAgent):
         channel = event.get("channel", "whatsapp")
         kw_hits = self._keyword_triggers(text)
         known_market = (lead or {}).get("market_code") or event.get("market_code")
+        phone_market = market_from_phone(event.get("channel_user_id")) if channel in PHONE_CHANNELS else None
+        if lead and phone_market and lead.get("market_code") != phone_market:
+            # o DDI é o sinal mais confiável do mercado: corrige o lead (ex.: +55 gravado como GB porque escreveu em inglês)
+            await db.execute("UPDATE leads SET market_code = $2, updated_at = now() WHERE id = $1", str(lead["id"]), phone_market)
+            log.info("lead_market_from_phone", lead=str(lead["id"])[:8], old=lead.get("market_code"), new=phone_market)
+            known_market = phone_market
 
         data = await self._jev(text, channel, known_market) or await self._haiku(text, channel, known_market)
 
         lang = (data.get("language") or (lead or {}).get("language") or self._guess_language(text)).split("-")[0]
-        market_code = known_market or data.get("market_code") or LANG_TO_MARKET.get(lang)
+        market_code = known_market or phone_market or data.get("market_code") or LANG_TO_MARKET.get(lang)
         if not market_code and lang == "en":
             low = text.lower()
             market_code = next((m for m, hints in ENGLISH_HINTS.items() if any(h in low for h in hints)), "GB")
