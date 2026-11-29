@@ -21,6 +21,7 @@ import structlog
 from brain.channels import email as email_ch
 from brain.channels import whatsapp
 from brain.core import consent, db
+from brain.integrations import htc_os
 from brain.settings import get_settings, handoff_config
 
 log = structlog.get_logger(__name__)
@@ -187,6 +188,8 @@ async def registrar(conversation_id: str, lead_id: str | None, deteccao: dict[st
     out = {"id": str(row["id"]), "novo": bool(row["novo"]), "status": row["status"]}
     log.info("handoff_registered" if out["novo"] else "handoff_duplicate", event_id=out["id"], trigger=deteccao["trigger"],
              detected_by=deteccao["detected_by"], conversation_id=conversation_id, occurrences=row["occurrence_count"])
+    if out["novo"]:  # painel HTC OS (em segundo plano; desligado sem HTC_OS_URL)
+        htc_os.ao_transbordar(lead_id, conversation_id, ref=f"handoff_event:{out['id']}", trigger=deteccao["trigger"])
     return out
 
 

@@ -86,7 +86,7 @@ async def handle_webhook(payload: dict[str, Any]) -> int:
     return n
 
 
-async def send(event: dict[str, Any]) -> None:
+async def send(event: dict[str, Any]) -> str | None:
     s = get_settings()
     to = event["channel_user_id"]
     url = f"{GRAPH}/{s.wa_phone_number_id}/messages"
@@ -125,4 +125,6 @@ async def send(event: dict[str, Any]) -> None:
             except Exception:  # noqa: BLE001
                 code = None
             raise http_failure("whatsapp", r.status_code, r.headers.get("Retry-After"), code)  # 5xx/429 → retry; 4xx → DLQ
-        await bus.publish("delivery", {"channel": "whatsapp", "to": to, "id": r.json().get("messages", [{}])[0].get("id")})
+        msg_id = r.json().get("messages", [{}])[0].get("id")
+        await bus.publish("delivery", {"channel": "whatsapp", "to": to, "id": msg_id})
+        return msg_id   # wamid: quem precisa do id (resposta da equipe pelo HTC OS) usa; o dispatch ignora
