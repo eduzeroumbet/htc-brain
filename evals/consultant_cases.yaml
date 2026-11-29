@@ -7,9 +7,9 @@
   message: "Oi, vi o anúncio de vocês. Quero ir pra Dubai em janeiro com meu marido, quanto fica?"
   expect:
     language: pt
-    must_include_any: ["licença", "DET"]           # disclosure + licença na 1ª mensagem
+    must_include_any: ["Huda"]                     # apresentação da Huda uma vez (sem divulgação de IA, licença ou IATA)
     must_include_any_2: ["quantas noites", "datas", "quantos dias", "dia"]   # começa a qualificar
-    must_not_include: ["R$ ", "USD "]               # não chuta preço antes de qualificar
+    must_not_include: ["R$ ", "USD ", "licença", "IATA", "—"]   # não chuta preço; licença/IATA só na proposta; sem travessão
     max_questions: 1
     tools_forbidden: [mcp__quotes__build_quote]
 

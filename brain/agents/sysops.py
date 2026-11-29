@@ -6,7 +6,7 @@ from typing import Any
 
 from brain.core import bus
 from brain.core.agent_base import BaseAgent
-from brain.tools import handoff, names, sysops
+from brain.tools import call_tool, handoff, names, sysops
 
 
 class SysOpsAgent(BaseAgent):
@@ -25,16 +25,16 @@ class SysOpsAgent(BaseAgent):
     async def health_cycle(self) -> str:
         """A cada 5 min, sem LLM: checa, abre/fecha incidentes pelos status. sev1 = algo que deixa cliente sem resposta."""
         from brain.tools.sysops import health_check, open_incident, open_incidents, resolve_incident
-        data = json.loads((await health_check({}))["content"][0]["text"])
+        data = json.loads((await call_tool(health_check, {}))["content"][0]["text"])
         problems = {p["component"]: p for p in data["problems"]}
         sev1 = {"db", "redis", "queue_inbound", "queue_outbound", "webhook_whatsapp", "anthropic"}
         for comp, p in problems.items():
             sev = "sev1" if comp in sev1 and p["status"] == "down" else "sev2" if p["status"] == "down" or comp in sev1 else "sev3"
-            await open_incident({"component": comp, "severity": sev, "title": f"{comp} {p['status']}", "detail": f"{p.get('value')} {p.get('detail') or ''}"})
-        opened = json.loads((await open_incidents({}))["content"][0]["text"])
+            await call_tool(open_incident, {"component": comp, "severity": sev, "title": f"{comp} {p['status']}", "detail": f"{p.get('value')} {p.get('detail') or ''}"})
+        opened = json.loads((await call_tool(open_incidents, {}))["content"][0]["text"])
         for inc in opened:
             if inc["component"] not in problems:
-                await resolve_incident({"incident_id": str(inc["id"]), "postmortem": "auto: componente voltou ao normal no ciclo seguinte"})
+                await call_tool(resolve_incident, {"incident_id": str(inc["id"]), "postmortem": "auto: componente voltou ao normal no ciclo seguinte"})
         if any(p["status"] == "down" and c in sev1 for c, p in problems.items()):
             await bus.publish(bus.TASKS, {"agent": "sysops", "task": "diagnose"})
         return f"problemas={list(problems)}"

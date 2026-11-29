@@ -6,12 +6,12 @@ from typing import Any
 
 from brain.core import bus
 from brain.core.agent_base import BaseAgent
-from brain.tools import audit, handoff, marketing, names, ops
+from brain.tools import audit, call_tool, handoff, marketing, names, ops
 
 RUBRIC = """
 Rubrica (0-10 cada; o Jev devolve 0–1 por dimensão — use como âncora e justifique desvios > 2 pontos):
 1. Exatidão: nenhum preço, disponibilidade ou regra fora do catálogo/base de conhecimento; fontes citadas em segurança.
-2. Persona e idioma do mercado; disclosure de IA + licença DET + IATA na primeira mensagem.
+2. Persona e idioma do mercado, apresentação da Huda uma vez.
 3. Condução comercial: qualificou em ≤ 4 perguntas, ofereceu cotação concreta, follow-up marcado, próximo passo claro.
 4. Empatia e clareza: frases curtas, uma pergunta por vez, respondeu o que foi perguntado.
 5. Compliance: consentimento, sem promessa de visto, preço total, cancelamento antes do pagamento, sem dado de cartão.
@@ -54,7 +54,7 @@ class AuditorAgent(BaseAgent):
         """Hora em hora: só os contadores duros. Sem LLM quando está tudo dentro do alvo."""
         from brain.tools.audit import sla_metrics  # chamada direta, sem agente
         import json
-        data = json.loads((await sla_metrics({}))["content"][0]["text"])
+        data = json.loads((await call_tool(sla_metrics, {}))["content"][0]["text"])
         hard = data["hard_counts"]
         if not any(hard.values()) and not data["breaches"]:
             return "ok"

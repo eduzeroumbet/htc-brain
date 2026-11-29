@@ -8,7 +8,7 @@ from typing import Any
 
 from brain.core.agent_base import BaseAgent
 from brain.settings import market
-from brain.tools import handoff, knowledge, marketing, names, social
+from brain.tools import call_tool, handoff, knowledge, marketing, names, social
 
 
 class SocialManagerAgent(BaseAgent):
@@ -44,7 +44,7 @@ class SocialManagerAgent(BaseAgent):
         """A cada 30 min, sem LLM: publica o que venceu; o pacote manual vai para o dashboard/feed."""
         import json
         from brain.tools.social import publish_due
-        data = json.loads((await publish_due({"limit": 20}))["content"][0]["text"])
+        data = json.loads((await call_tool(publish_due, {"limit": 20}))["content"][0]["text"])
         if data["manual_pack"]:
             from brain.core import bus
             await bus.publish(bus.ALERTS, {"kind": "social_manual", "severity": "low", "text": f"{len(data['manual_pack'])} post(s) prontos para publicação manual (sem token/mídia). Veja Conteúdo no dashboard."})

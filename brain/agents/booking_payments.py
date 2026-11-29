@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from brain.core import db
 from brain.core.agent_base import BaseAgent
 from brain.tools import crm, handoff, names, ops, payments, resolution
 
@@ -25,6 +26,13 @@ class BookingPaymentsAgent(BaseAgent):
         return {"ops": ops.server(), "payments": payments.server(), "resolution": resolution.server(), "crm": crm.server(), "handoff": handoff.server()}
 
     async def confirm_pending(self) -> str:
+        # sem reserva a confirmar nem emissão pendente (mesmos filtros de ops.bookings_to_confirm e resolution.pending_issuances(7))
+        # não chama o LLM
+        n = await db.fetchrow("""SELECT (SELECT count(*) FROM bookings WHERE status = 'confirming')
+                                      + (SELECT count(*) FROM issuances WHERE status IN ('requested','failed')
+                                           AND (service_date IS NULL OR service_date <= current_date + 7)) AS n""")
+        if not int((n or {}).get("n") or 0):
+            return "nada a fazer"
         result = await self.run(
             "Processe bookings_to_confirm e pending_issuances(7). Para cada reserva: (1) por item, solicite/registre com o fornecedor na ordem de prioridade HCTE "
             "(ingressos: portal Emaar → Turning Point/Connect World → Elevate/Passage to Arabia; hotéis: contrato direto → Elevate → Travolgo → Desert Gate/Turning Point) — "
@@ -36,6 +44,10 @@ class BookingPaymentsAgent(BaseAgent):
         return result.text
 
     async def resolve_issues(self) -> str:
+        # sem problema aberto (mesmo filtro de resolution.open_issues()) não chama o LLM
+        n = await db.fetchrow("SELECT count(*) AS n FROM issues WHERE status NOT IN ('resolved','cancelled')")
+        if not int((n or {}).get("n") or 0):
+            return "nada a fazer"
         result = await self.run(
             "Resolução de problemas (a cada 15 min). open_issues(): por severidade. Para cada problema: (1) decida o caminho — reemitir no portal, trocar horário/atração "
             "equivalente do catálogo, acionar fornecedor, reembolsar dentro da política (request_refund), ou presença física (assign_issue_to_staff com local, hora e briefing "

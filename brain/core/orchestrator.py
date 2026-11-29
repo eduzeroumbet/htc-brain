@@ -9,6 +9,8 @@ alerts   → WhatsApp do CEO
 from __future__ import annotations
 
 import asyncio
+import re
+import time
 from typing import Any
 
 import structlog
@@ -228,10 +230,29 @@ async def handle_task(task: dict[str, Any]) -> None:
         await bus.publish(bus.TASKS, {"agent": "paid_media", "task": "optimize"})
 
 
+_E164_RX = re.compile(r"^\+?[1-9]\d{7,14}$")   # E.164: só dígitos depois do +, 8 a 15 dígitos
+CEO_WA_LOG_EVERY_S = 3600
+_ceo_wa_logged_at: float | None = None
+
+
+def ceo_whatsapp_valido(numero: str | None) -> bool:
+    return bool(_E164_RX.match((numero or "").strip()))
+
+
 async def handle_alert(alert: dict[str, Any]) -> None:
+    global _ceo_wa_logged_at
     s = get_settings()
     if not s.ceo_whatsapp:
         log.warning("alert_no_ceo_number", text=alert.get("text", "")[:200])
+        return
+    if not ceo_whatsapp_valido(s.ceo_whatsapp):
+        # placeholder (+9715XXXXXXXX) ou número malformado: a Graph API devolve 131009 e o alerta iria para a DLQ.
+        # Não tenta o WhatsApp; o alerta fica no stream alerts e segue pelos demais caminhos (transbordo → HTC OS/dashboard).
+        agora_s = time.monotonic()
+        if _ceo_wa_logged_at is None or agora_s - _ceo_wa_logged_at >= CEO_WA_LOG_EVERY_S:
+            _ceo_wa_logged_at = agora_s
+            log.warning("ceo_whatsapp_invalido", sufixo=s.ceo_whatsapp.strip()[-3:], kind=alert.get("kind"),
+                        severity=alert.get("severity"))
         return
     prefix = {"critical": "🚨 ", "high": "⚠️ ", "medium": "• ", "low": ""}.get(alert.get("severity", "low"), "")
     await whatsapp.send({"channel_user_id": s.ceo_whatsapp.lstrip("+"), "text": f"{prefix}{alert.get('text', '')}"[:4000], "kind": "ceo_alert"})

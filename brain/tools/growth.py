@@ -11,7 +11,7 @@ from typing import Any
 
 from brain.core import bus, db, jev
 from brain.settings import budgets_config
-from brain.tools import create_sdk_mcp_server, err, ok, tool
+from brain.tools import call_tool, create_sdk_mcp_server, err, ok, tool
 
 SERVER = "growth"
 
@@ -65,7 +65,7 @@ async def experiment_budget(args: dict[str, Any]) -> dict[str, Any]:
 @tool("propose_experiment", "Propõe um experimento: hipótese 'Se X então Y porque Z', canal, budget, duração, métrica/alvo e regra de kill. O Jev estima a promessa. Dentro do teto e do limite simultâneo → 'approved' (semi-autônomo); fora → cria decisão da CEO e fica 'proposed'.", {
     "market_code": str, "name": str, "hypothesis": str, "kind": str, "channel": str, "budget_usd": float, "daily_budget_usd": float, "duration_days": int, "success_metric": str, "success_target": float, "kill_rule": str, "requires_new_account": bool})
 async def propose_experiment(args: dict[str, Any]) -> dict[str, Any]:
-    b = await experiment_budget({"market_code": args["market_code"]})
+    b = await call_tool(experiment_budget, {"market_code": args["market_code"]})
     import json
     bd = json.loads(b["content"][0]["text"])
     cfg = _exp_cfg()

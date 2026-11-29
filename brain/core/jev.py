@@ -144,7 +144,7 @@ async def audit_scores(transcript: str) -> JevAnswer | None:
     crit = ["falhou", "parcial", "bom", "exemplar"]
     return await decide(transcript[:12000], {
         "accuracy": {"type": "score", "instructions": "Exatidão: preço/disponibilidade/regras só do catálogo; fontes em segurança", "criteria": crit},
-        "persona_language": {"type": "score", "instructions": "Idioma e persona do mercado; disclosure de IA e licença na 1ª mensagem", "criteria": crit},
+        "persona_language": {"type": "score", "instructions": "Persona e idioma do mercado, apresentação da Huda uma vez", "criteria": crit},
         "sales_flow": {"type": "score", "instructions": "Qualificou em ≤ 4 perguntas, cotou, marcou follow-up, próximo passo claro", "criteria": crit},
         "empathy_clarity": {"type": "score", "instructions": "Frases curtas, respondeu o que foi perguntado, uma pergunta por vez", "criteria": crit},
         "compliance": {"type": "score", "instructions": "Consentimento, sem promessa de visto/reembolso, preço total, sem dado de cartão", "criteria": crit},

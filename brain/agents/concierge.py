@@ -26,6 +26,11 @@ class ConciergeAgent(BaseAgent):
                 "knowledge": knowledge.server(), "handoff": handoff.server()}
 
     async def in_trip_sweep(self) -> str:
+        # sem viagem em andamento (mesmo filtro de ops.clients_in_trip) não chama o LLM
+        n = await db.fetchrow("""SELECT count(*) AS n FROM bookings b
+                                 WHERE b.status IN ('confirmed','in_trip') AND b.travel_start <= current_date + 1 AND b.travel_end >= current_date - 1""")
+        if not int((n or {}).get("n") or 0):
+            return "nada a fazer"
         result = await self.run(
             "Varredura de clientes em viagem (clients_in_trip). Para cada um decida se há uma mensagem útil AGORA e só então escreva-a, "
             "no idioma do cliente, curta: D-1 → checklist (documentos, transfer, clima, vestimenta, câmbio) e vouchers; dia de chegada → "

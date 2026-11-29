@@ -4,6 +4,8 @@
   avisos de sistema dentro dele. O texto continua legível; só deixa de parecer instrução.
 - `system_notes(notes)` — bloco <notas_sistema>: SÓ o código escreve aqui (gatilhos, MICE, guardrail).
 - `check_reply(text)` — barra resposta que vaza contexto interno antes de ir ao cliente.
+- `is_no_reply(text)` — texto-meta do modelo ("(sem resposta)", "*(conversa encerrada)*", só emoji): não vai ao cliente.
+- `polish_reply(text)` — pós-processamento da resposta: sem travessão/meia-risca, sem 3+ quebras de linha.
 - `parse_desk_output(text)` — valida o JSON do balcão de propostas (esquema fechado).
 - `tool_denied(...)` — allowlist no servidor: ferramenta fora de `allowed` ou na lista negada → motivo da negação.
 Só biblioteca padrão.
@@ -68,6 +70,41 @@ def check_reply(text: str) -> str | None:
     if _LEAK_RX.search(text):
         return "internal_context_leak"
     return None
+
+
+_NO_REPLY = {"sem resposta", "(sem resposta)", "no reply", "(no reply)"}
+_EDGE_RX = re.compile(r"^[\s*_]+|[\s*_]+$")
+
+
+def is_no_reply(text: str) -> bool:
+    """True = o modelo decidiu não responder (texto-meta) e nada vai ao cliente: "(sem resposta)", "*(conversa encerrada)*",
+    qualquer texto curto (< 80) entre parênteses depois de tirar asteriscos/underscores/espaços das pontas, ou só emoji/sinais."""
+    t = _EDGE_RX.sub("", text or "")
+    if not t:
+        return False                      # vazio é tratado à parte (mensagem de espera)
+    if t.lower() in _NO_REPLY:
+        return True
+    if t.startswith("(") and t.endswith(")") and len(t) < 80:
+        return True
+    return not any(ch.isalnum() for ch in t)   # "👋", "👍", "-", "." — só emoji ou pontuação
+
+
+_DASH_EDGE_RX = re.compile(r"(?m)^[ \t]*[—–][ \t]*|[ \t]*[—–][ \t]*$")
+_DASH_SPACED_RX = re.compile(r"[ \t]+[—–][ \t]+")
+_DASH_RANGE_RX = re.compile(r"(?<=\d)[—–](?=\d)")
+_DASH_RX = re.compile(r"[ \t]*[—–][ \t]*")
+
+
+def polish_reply(text: str) -> str:
+    """Pós-processamento determinístico antes de enviar ao cliente: sem travessão/meia-risca (vira ", "; entre números, "-"
+    para não quebrar datas e faixas de preço) e no máximo uma linha em branco seguida."""
+    t = _DASH_EDGE_RX.sub("", text or "")          # travessão no começo/fim da linha não vira vírgula solta
+    t = _DASH_SPACED_RX.sub(", ", t)
+    t = _DASH_RANGE_RX.sub("-", t)
+    t = _DASH_RX.sub(", ", t)
+    t = re.sub(r",[ \t]*,", ",", t)
+    t = re.sub(r"\n(?:[ \t]*\n){2,}", "\n\n", t)    # 3+ quebras de linha → 2
+    return t.strip()
 
 
 _UUID_RX = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", re.I)

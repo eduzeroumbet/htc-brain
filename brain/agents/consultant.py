@@ -71,7 +71,7 @@ class ConsultantAgent(BaseAgent):
                 triage = {**triage, "handoff_pending": True}
 
         _cnt = await db.fetchrow("SELECT count(*) AS n FROM messages m JOIN conversations c ON c.id = m.conversation_id WHERE c.lead_id = $1 AND m.direction = 'out'", str(lead["id"]))
-        first_time = int((_cnt or {}).get("n", 0)) == 0   # apresentação (e divulgação de IA) só na primeira resposta ao LEAD, nunca por conversa
+        first_time = int((_cnt or {}).get("n", 0)) == 0   # apresentação ("Huda, da High Class, em Dubai") só na primeira resposta ao LEAD, nunca por conversa
         # histórico recente e perfil sempre no prompt: a conversa não pode depender da sessão do SDK (ela se perde em restarts)
         history = await db.fetch("SELECT direction, author, body, created_at FROM messages WHERE conversation_id = $1 ORDER BY created_at DESC LIMIT 14", str(conv["id"]))
         history = [h for h in reversed(history) if h.get("body")]
