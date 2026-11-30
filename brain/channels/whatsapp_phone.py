@@ -33,14 +33,58 @@ log = structlog.get_logger(__name__)
 TEXT_LIMIT = 4096
 UPSERT_EVENTS = ("messages.upsert",)
 STATE_KEY = "wa_phone:connection"          # Redis: último estado da conexão e último QR (tela do dashboard)
+TRANSPORT_KEY = "wa_phone:transport"       # Redis, sem expiração: transporte escolhido no painel; vence WA_TRANSPORT
+TRANSPORTS = ("cloud", "phone")
 WEBHOOK_EVENTS = ["MESSAGES_UPSERT", "CONNECTION_UPDATE", "QRCODE_UPDATED"]
 BRAIN_WEBHOOK_URL = "http://brain:8000/webhooks/evolution"   # serviço brain na rede do compose (uvicorn --port 8000)
 IGNORED_TYPES = {"protocolMessage", "senderKeyDistributionMessage", "messageContextInfo", "ephemeralMessage"}
 _estado: dict[str, Any] = {}               # cópia em memória (Redis fora do ar não apaga a tela)
+_transporte: dict[str, str] = {}           # última escolha do painel lida/gravada (Redis fora do ar não volta ao ambiente)
+
+
+class TelefoneDesconectado(Exception):
+    """Transporte "phone" pedido com a instância fora do estado "open"."""
 
 
 def phone_transport() -> bool:
+    """Só o ambiente (WA_TRANSPORT). O transporte efetivo, que considera a escolha do painel, é effective_transport()."""
     return get_settings().wa_transport.strip().lower() == "phone"
+
+
+async def effective_transport() -> tuple[str, str]:
+    """(transporte, origem): escolha gravada pelo painel no Redis → ("…", "painel"); senão WA_TRANSPORT → ("…", "ambiente")."""
+    try:
+        raw = await bus.client().get(TRANSPORT_KEY)
+        if raw in TRANSPORTS:
+            _transporte["valor"] = raw
+        else:
+            _transporte.pop("valor", None)
+    except Exception as exc:  # noqa: BLE001 — Redis fora: fica a última escolha conhecida
+        log.debug("wa_transport_read_failed", error=type(exc).__name__)
+    if _transporte.get("valor"):
+        return _transporte["valor"], "painel"
+    return ("phone" if phone_transport() else "cloud"), "ambiente"
+
+
+async def is_phone() -> bool:
+    return (await effective_transport())[0] == "phone"
+
+
+async def set_transport(transport: str) -> dict[str, Any]:
+    """Escolha do painel (HTC OS / dashboard), persistente no Redis. "phone" só com a instância no estado "open"
+    (senão TelefoneDesconectado); ao gravar "phone" roda a configuração idempotente da instância e do webhook.
+    Erro do Redis ao gravar sobe para a rota."""
+    if transport not in TRANSPORTS:
+        raise ValueError(f"transporte inválido: {transport}")
+    if transport == "phone" and await live_state() != "open":
+        raise TelefoneDesconectado
+    await bus.client().set(TRANSPORT_KEY, transport)
+    _transporte["valor"] = transport
+    log.info("wa_transport_set", transport=transport)
+    out: dict[str, Any] = {"transport": transport, "transport_source": "painel"}
+    if transport == "phone":
+        out["setup_ok"] = await ensure_instance(attempts=1)
+    return out
 
 
 def verify_token(header: str | None, query: str | None) -> bool:
@@ -312,10 +356,31 @@ async def _get_json(c: httpx.AsyncClient, path: str) -> Any:
     return r.json()
 
 
+def _instance_names(found: Any) -> set[str]:
+    """Nomes das instâncias na resposta de /instance/fetchInstances (formatos v2 antigo e novo)."""
+    return {str((i.get("instance", i) if isinstance(i, dict) else {}).get("instanceName")
+                or (i.get("name") if isinstance(i, dict) else "")) for i in found or []}
+
+
+async def live_state() -> str | None:
+    """Estado da instância agora na Evolution ("open", "connecting", "close"…); None se não der para saber."""
+    if not get_settings().evolution_api_key:
+        return None
+    try:
+        async with _client(timeout=15) as c:
+            st = await _get_json(c, f"/instance/connectionState/{_instance()}")
+        return ((st or {}).get("instance") or {}).get("state")
+    except Exception as exc:  # noqa: BLE001
+        log.warning("wa_phone_state_failed", error=type(exc).__name__)
+        return None
+
+
 async def connection_status() -> dict[str, Any]:
-    """Estado para a tela: o que a Evolution diz agora (estado, número) + último QR, sem nunca levantar."""
+    """Estado para a tela: o que a Evolution diz agora (estado, número) + último QR, sem nunca levantar.
+    Com transporte efetivo "phone" e a instância ausente, roda a configuração idempotente (instância + webhook)."""
     s = get_settings()
-    out: dict[str, Any] = {"transport": s.wa_transport, "instance": s.evolution_instance,
+    transport, source = await effective_transport()
+    out: dict[str, Any] = {"transport": transport, "transport_source": source, "instance": s.evolution_instance,
                            "huda_phone_number": s.huda_phone_number, "configured": bool(s.evolution_api_key)}
     saved = await get_state()
     out.update(state=saved.get("state"), number=saved.get("number"), profile_name=saved.get("profile_name"),
@@ -324,10 +389,16 @@ async def connection_status() -> dict[str, Any]:
         return out
     try:
         async with _client(timeout=15) as c:
+            found: Any = None
+            try:
+                found = await _get_json(c, f"/instance/fetchInstances?instanceName={_instance()}")
+            except Exception as exc:  # noqa: BLE001 — sem a lista não dá para afirmar que a instância falta
+                log.debug("wa_phone_fetch_instance_failed", error=type(exc).__name__)
+            if transport == "phone" and found is not None and s.evolution_instance not in _instance_names(found):
+                out["setup_ok"] = await ensure_instance(attempts=1)
             st = await _get_json(c, f"/instance/connectionState/{_instance()}")
             out["state"] = ((st or {}).get("instance") or {}).get("state") or out["state"]
             try:
-                found = await _get_json(c, f"/instance/fetchInstances?instanceName={_instance()}")
                 inst = next((i for i in (found or []) if isinstance(i, dict)), {})
                 inst = inst.get("instance", inst)
                 if inst.get("ownerJid") or inst.get("owner"):
@@ -376,10 +447,11 @@ def webhook_url() -> str:
 
 
 async def ensure_instance(attempts: int = 6, wait_s: float = 10.0) -> bool:
-    """Partida com WA_TRANSPORT=phone: cria a instância se não existir e aponta o webhook dela para o cérebro.
-    Idempotente; tenta algumas vezes (a Evolution pode subir depois do cérebro); falha só loga."""
+    """Transporte efetivo "phone" (partida, escolha no painel ou status sem instância): cria a instância se não existir
+    e aponta o webhook dela para o cérebro. Idempotente; tenta algumas vezes (a Evolution pode subir depois do cérebro);
+    falha só loga."""
     s = get_settings()
-    if not (phone_transport() and s.evolution_api_key):
+    if not (s.evolution_api_key and await is_phone()):
         return False
     if not s.evolution_webhook_token:
         log.error("wa_phone_setup_sem_webhook_token")
@@ -388,9 +460,7 @@ async def ensure_instance(attempts: int = 6, wait_s: float = 10.0) -> bool:
             async with _client(timeout=20) as c:
                 r = await c.get(f"{_base()}/instance/fetchInstances", params={"instanceName": s.evolution_instance})
                 found = r.json() if r.status_code < 400 else []
-                names = {str((i.get("instance", i) if isinstance(i, dict) else {}).get("instanceName")
-                             or (i.get("name") if isinstance(i, dict) else "")) for i in found or []}
-                if s.evolution_instance not in names:
+                if s.evolution_instance not in _instance_names(found):
                     r = await c.post(f"{_base()}/instance/create", json={
                         "instanceName": s.evolution_instance, "integration": "WHATSAPP-BAILEYS", "qrcode": True,
                         "rejectCall": False, "groupsIgnore": True, "alwaysOnline": False, "readMessages": False})

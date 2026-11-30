@@ -17,6 +17,7 @@ logsafe.configure()  # redação de segredos em todo log, antes de qualquer mód
 
 from brain.channels import huda, meta_dm, telegram, webchat, whatsapp, whatsapp_phone  # noqa: E402
 from brain.core import db, orchestrator, panel_auth, payment_webhook, scheduler  # noqa: E402
+from brain.dashboard.api import maquina_router as whatsapp_telefone_router  # noqa: E402
 from brain.dashboard.api import router as dashboard_router  # noqa: E402
 from brain.integrations import htc_os  # noqa: E402
 from brain.settings import get_settings  # noqa: E402
@@ -73,6 +74,16 @@ def require_ceo(credentials: HTTPBasicCredentials = Depends(security),
     return identity or credentials.username
 
 
+async def require_ceo_or_htc_os(request: Request) -> str:
+    """Só as rotas de máquina do WhatsApp no telefone (dashboard.api.maquina_router): Authorization: Bearer
+    HTC_OS_HUB_TOKEN (htc_os.verificar_token, tempo constante; sem token configurado não vale) OU o login do dashboard."""
+    if htc_os.verificar_token(request.headers.get("Authorization")):
+        return "htc_os"
+    credentials = await security(request)
+    identity = await require_strong_identity(request)
+    return require_ceo(credentials, identity)
+
+
 async def _knowledge_autoingest() -> None:
     """Na partida: se knowledge/**/*.md mudou desde a última ingestão (hash em Redis), reindexa em segundo plano."""
     import hashlib
@@ -105,8 +116,9 @@ async def lifespan(app: FastAPI):
     os.makedirs(os.environ.get("CLAUDE_CONFIG_DIR", "/app/state/claude"), exist_ok=True)  # sessões do SDK persistem no volume
     await db.pool()
     asyncio.create_task(_knowledge_autoingest(), name="knowledge_autoingest")
-    if whatsapp_phone.phone_transport():  # WhatsApp da Huda no telefone: instância + webhook na Evolution (falha só loga)
-        asyncio.create_task(whatsapp_phone.ensure_instance(), name="evolution_setup")
+    # WhatsApp da Huda no telefone: instância + webhook na Evolution se o transporte efetivo (painel ou WA_TRANSPORT)
+    # for "phone"; senão retorna na hora (falha só loga)
+    asyncio.create_task(whatsapp_phone.ensure_instance(), name="evolution_setup")
     app.state.workers = await orchestrator.run_workers()
     app.state.scheduler = scheduler.build()
     app.state.scheduler.start()
@@ -123,6 +135,7 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(title="brain — agência 100% IA", version="0.1.0", lifespan=lifespan, docs_url=None, redoc_url=None)
 app.include_router(dashboard_router, prefix="/api", dependencies=[Depends(require_ceo)])
+app.include_router(whatsapp_telefone_router, prefix="/api", dependencies=[Depends(require_ceo_or_htc_os)])
 
 
 @app.get("/docs/{key:path}")

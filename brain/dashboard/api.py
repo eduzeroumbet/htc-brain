@@ -1,11 +1,13 @@
-"""API lida pelo dashboard do CEO. Todas as rotas exigem o login básico definido em main.py."""
+"""API lida pelo dashboard do CEO. Todas as rotas exigem o login básico definido em main.py; as de máquina do WhatsApp
+no telefone (`maquina_router`) aceitam também o Bearer HTC_OS_HUB_TOKEN do HTC OS."""
 from __future__ import annotations
 
 import uuid
 from datetime import date, timedelta
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import APIRouter, HTTPException
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
 from brain.channels import delivery_failures as df
@@ -14,6 +16,7 @@ from brain.core import bus, consent, db, handoff, registry
 from brain.settings import agency_config, budgets_config, markets_config
 
 router = APIRouter()
+maquina_router = APIRouter()   # login do dashboard OU Authorization: Bearer HTC_OS_HUB_TOKEN (main.require_ceo_or_htc_os)
 
 
 @router.get("/kpis")
@@ -46,18 +49,33 @@ async def delivery_failures(days: int = 30) -> dict[str, Any]:
 
 
 # ───────────────────────── WhatsApp da Huda no telefone (Evolution API) ─────────────────────────
-# Só leitura do estado, QR, código de pareamento e reiniciar. Não há rota para apagar instância nem para logout.
+# Estado, QR, código de pareamento, reiniciar e escolha do transporte. Não há rota para apagar instância nem para logout.
 
 class PairingRequest(BaseModel):
     number: str
 
 
-@router.get("/whatsapp-telefone/status")
+class TransportRequest(BaseModel):
+    transport: Literal["phone", "cloud"]
+
+
+@maquina_router.get("/whatsapp-telefone/status")
 async def whatsapp_telefone_status() -> dict[str, Any]:
     return await whatsapp_phone.connection_status()
 
 
-@router.post("/whatsapp-telefone/pairing-code")
+@maquina_router.post("/whatsapp-telefone/transport")
+async def whatsapp_telefone_transport(body: TransportRequest) -> Any:
+    """Grava no Redis (sem expiração) o transporte do despachante; vence WA_TRANSPORT. "phone" só com a instância "open"."""
+    try:
+        return await whatsapp_phone.set_transport(body.transport)
+    except whatsapp_phone.TelefoneDesconectado:
+        return JSONResponse({"error": "telefone_desconectado"}, status_code=409)
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(503, f"Redis indisponível ({type(exc).__name__})") from None
+
+
+@maquina_router.post("/whatsapp-telefone/pairing-code")
 async def whatsapp_telefone_pairing(body: PairingRequest) -> dict[str, Any]:
     try:
         return await whatsapp_phone.pairing_code(body.number)
@@ -67,7 +85,7 @@ async def whatsapp_telefone_pairing(body: PairingRequest) -> dict[str, Any]:
         raise HTTPException(502, f"Evolution indisponível ({type(exc).__name__})") from None
 
 
-@router.post("/whatsapp-telefone/restart")
+@maquina_router.post("/whatsapp-telefone/restart")
 async def whatsapp_telefone_restart() -> dict[str, Any]:
     try:
         return await whatsapp_phone.restart()
