@@ -278,7 +278,7 @@ async def _enviar_canal(canal: str, destino: str, assunto: str, texto: str) -> N
             raise RuntimeError("SMTP_HOST vazio")
         await email_ch.send({"channel_user_id": destino, "subject": assunto, "text": texto})
     else:
-        if whatsapp_phone.phone_transport():
+        if await whatsapp_phone.is_phone():
             if not s.evolution_api_key:
                 raise RuntimeError("WhatsApp no telefone sem EVOLUTION_API_KEY")
         elif not (s.wa_phone_number_id and s.wa_access_token):

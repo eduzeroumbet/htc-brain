@@ -17,6 +17,7 @@ from brain import channels, main
 from brain.channels import delivery_failures as df
 from brain.channels import whatsapp, whatsapp_phone
 from brain.core import retry
+from brain.integrations import htc_os
 from brain.settings import Settings
 
 BR = "5511900000001"      # números fictícios
@@ -94,7 +95,7 @@ def configure(monkeypatch: pytest.MonkeyPatch) -> Callable[..., Settings]:
         for k, v in {**base, **env}.items():
             monkeypatch.setenv(k, v)
         s = Settings(_env_file=None)  # type: ignore[call-arg]
-        for mod in (whatsapp_phone, df, main, whatsapp):
+        for mod in (whatsapp_phone, df, main, whatsapp, htc_os):
             monkeypatch.setattr(mod, "get_settings", lambda: s)
         return s
 
@@ -111,6 +112,7 @@ def fake_bus(monkeypatch: pytest.MonkeyPatch) -> FakeBus:
     fb = FakeBus()
     monkeypatch.setattr(whatsapp_phone, "bus", fb)
     monkeypatch.setattr(whatsapp_phone, "_estado", {})
+    monkeypatch.setattr(whatsapp_phone, "_transporte", {})
     return fb
 
 
@@ -300,18 +302,21 @@ def senders(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[dict[str, Any]]]:
     return calls
 
 
-async def test_despachante_cloud_usa_whatsapp_send(configure: Callable[..., Settings], senders: dict[str, list]) -> None:
+async def test_despachante_cloud_usa_whatsapp_send(configure: Callable[..., Settings], senders: dict[str, list],
+                                                   fake_bus: FakeBus) -> None:
     configure(WA_TRANSPORT="cloud")
     assert await channels.SENDERS["whatsapp"]({"channel_user_id": AE, "text": "oi"}) == "id-cloud"
     assert len(senders["cloud"]) == 1 and senders["phone"] == []
 
 
-async def test_despachante_phone_usa_whatsapp_phone_send(settings: Settings, senders: dict[str, list]) -> None:
+async def test_despachante_phone_usa_whatsapp_phone_send(settings: Settings, senders: dict[str, list],
+                                                         fake_bus: FakeBus) -> None:
     assert await channels.whatsapp_send({"channel_user_id": AE, "text": "oi"}) == "id-phone"
     assert len(senders["phone"]) == 1 and senders["cloud"] == []
 
 
-async def test_br_com_phone_nao_e_bloqueado(configure: Callable[..., Settings], senders: dict[str, list]) -> None:
+async def test_br_com_phone_nao_e_bloqueado(configure: Callable[..., Settings], senders: dict[str, list],
+                                            fake_bus: FakeBus) -> None:
     ev = {"channel": "whatsapp", "channel_user_id": BR, "text": "Sua cotação", "purpose": "transactional"}
     s = configure()
     assert s.wa_br_delivery_enabled is False and df.br_paused(ev) is False
@@ -322,7 +327,7 @@ async def test_br_com_phone_nao_e_bloqueado(configure: Callable[..., Settings], 
 
 
 async def test_alerta_do_ceo_passa_pelo_despachante(configure: Callable[..., Settings], senders: dict[str, list],
-                                                    monkeypatch: pytest.MonkeyPatch) -> None:
+                                                    monkeypatch: pytest.MonkeyPatch, fake_bus: FakeBus) -> None:
     from brain.core import orchestrator
     s = configure(CEO_WHATSAPP=f"+{AE}")
     monkeypatch.setattr(orchestrator, "get_settings", lambda: s)
@@ -423,7 +428,8 @@ def test_tela_status_qr_e_codigo(settings: Settings, client: TestClient, fake_bu
 
 # ───────────────────────── partida: instância e webhook ─────────────────────────
 
-async def test_partida_cria_instancia_e_webhook_idempotente(settings: Settings, evo: FakeEvolution) -> None:
+async def test_partida_cria_instancia_e_webhook_idempotente(settings: Settings, evo: FakeEvolution,
+                                                            fake_bus: FakeBus) -> None:
     existentes: list[dict[str, Any]] = []
     evo.routes["fetchInstances"] = lambda r: httpx.Response(200, json=existentes)
     assert await whatsapp_phone.ensure_instance(attempts=1) is True
@@ -441,7 +447,8 @@ async def test_partida_cria_instancia_e_webhook_idempotente(settings: Settings, 
     assert evo.bodies("/instance/create") == [] and len(evo.bodies("/webhook/set/huda")) == 1
 
 
-async def test_partida_nao_faz_nada_na_cloud_e_falha_so_loga(configure: Callable[..., Settings], evo: FakeEvolution) -> None:
+async def test_partida_nao_faz_nada_na_cloud_e_falha_so_loga(configure: Callable[..., Settings], evo: FakeEvolution,
+                                                             fake_bus: FakeBus) -> None:
     configure(WA_TRANSPORT="cloud")
     assert await whatsapp_phone.ensure_instance(attempts=1) is False and evo.calls == []
     configure(EVOLUTION_API_KEY="")
@@ -450,3 +457,137 @@ async def test_partida_nao_faz_nada_na_cloud_e_falha_so_loga(configure: Callable
     evo.routes["fetchInstances"] = lambda r: httpx.Response(500, json={})
     evo.routes["/instance/create"] = lambda r: httpx.Response(500, json={})
     assert await whatsapp_phone.ensure_instance(attempts=2, wait_s=0) is False   # não levanta
+
+
+# ───────────────────────── HTC OS: Bearer nas rotas de máquina e escolha do transporte ─────────────────────────
+
+HUB = "hub-token-de-teste"
+MAQUINA = [("get", "/api/whatsapp-telefone/status", None), ("post", "/api/whatsapp-telefone/restart", None),
+           ("post", "/api/whatsapp-telefone/pairing-code", {"number": BR}),
+           ("post", "/api/whatsapp-telefone/transport", {"transport": "cloud"})]
+
+
+def bearer(token: str) -> dict[str, str]:
+    return {"Authorization": f"Bearer {token}"}
+
+
+def evo_open(evo: FakeEvolution, state: str = "open", instancias: list[dict[str, Any]] | None = None) -> None:
+    evo.routes["connectionState"] = lambda r: httpx.Response(200, json={"instance": {"instanceName": "huda", "state": state}})
+    evo.routes["fetchInstances"] = lambda r: httpx.Response(200, json=[{"name": "huda"}] if instancias is None else instancias)
+
+
+@pytest.mark.parametrize(("method", "path", "body"), MAQUINA)
+def test_rotas_de_maquina_aceitam_bearer_certo(configure: Callable[..., Settings], client: TestClient, fake_bus: FakeBus,
+                                               evo: FakeEvolution, method: str, path: str, body: Any) -> None:
+    configure(HTC_OS_HUB_TOKEN=HUB)
+    evo_open(evo)
+    r = getattr(client, method)(path, headers=bearer(HUB), **({"json": body} if body else {}))
+    assert r.status_code == 200, r.text
+
+
+@pytest.mark.parametrize(("method", "path", "body"), MAQUINA)
+def test_rotas_de_maquina_recusam_bearer_errado_ou_sem_token(configure: Callable[..., Settings], client: TestClient,
+                                                             fake_bus: FakeBus, evo: FakeEvolution,
+                                                             method: str, path: str, body: Any) -> None:
+    kw = {"json": body} if body else {}
+    s = configure(HTC_OS_HUB_TOKEN=HUB)
+    assert getattr(client, method)(path, headers=bearer("errado"), **kw).status_code == 401
+    assert getattr(client, method)(path, headers={"Authorization": HUB}, **kw).status_code == 401   # sem "Bearer"
+    configure(HTC_OS_HUB_TOKEN="")                      # sem token configurado o Bearer não vale
+    assert getattr(client, method)(path, headers=bearer(""), **kw).status_code == 401
+    assert getattr(client, method)(path, headers=bearer(HUB), **kw).status_code == 401
+    assert evo.calls == [] and fake_bus.redis.kv == {}
+    evo_open(evo)                                       # o login do dashboard continua valendo igual
+    assert getattr(client, method)(path, auth=("ceo", s.dashboard_password), **kw).status_code == 200
+
+
+def test_outras_rotas_do_dashboard_recusam_bearer(configure: Callable[..., Settings], client: TestClient) -> None:
+    configure(HTC_OS_HUB_TOKEN=HUB)
+    for path in ("/", "/dashboard/whatsapp-telefone", "/api/kpis", "/api/decisions", "/api/escalations",
+                 "/api/delivery_failures", "/api/debug/tasks", "/api/ceo/chat", "/api/finance"):
+        assert client.get(path, headers=bearer(HUB)).status_code == 401, path
+    for path in ("/api/tasks/ceo/briefing", "/api/ceo/chat", "/api/escalations/x/resolve"):
+        assert client.post(path, headers=bearer(HUB), json={"message": "oi"}).status_code == 401, path
+
+
+def test_transporte_phone_recusado_com_telefone_desconectado(configure: Callable[..., Settings], client: TestClient,
+                                                             fake_bus: FakeBus, evo: FakeEvolution) -> None:
+    configure(HTC_OS_HUB_TOKEN=HUB, WA_TRANSPORT="cloud")
+    evo_open(evo, state="close")
+    r = client.post("/api/whatsapp-telefone/transport", json={"transport": "phone"}, headers=bearer(HUB))
+    assert r.status_code == 409 and r.json() == {"error": "telefone_desconectado"}
+    assert whatsapp_phone.TRANSPORT_KEY not in fake_bus.redis.kv
+    evo.routes["connectionState"] = lambda r: httpx.Response(500, json={})   # Evolution fora: também recusa
+    assert client.post("/api/whatsapp-telefone/transport", json={"transport": "phone"}, headers=bearer(HUB)).status_code == 409
+    assert client.post("/api/whatsapp-telefone/transport", json={"transport": "fax"}, headers=bearer(HUB)).status_code == 422
+    assert whatsapp_phone.TRANSPORT_KEY not in fake_bus.redis.kv
+    evo_open(evo, state="close")
+    st = client.get("/api/whatsapp-telefone/status", headers=bearer(HUB)).json()
+    assert st["transport"] == "cloud" and st["transport_source"] == "ambiente"
+
+
+def test_transporte_phone_aceito_com_open_grava_e_configura(configure: Callable[..., Settings], client: TestClient,
+                                                            fake_bus: FakeBus, evo: FakeEvolution) -> None:
+    configure(HTC_OS_HUB_TOKEN=HUB, WA_TRANSPORT="cloud")
+    evo_open(evo, state="open")
+    r = client.post("/api/whatsapp-telefone/transport", json={"transport": "phone"}, headers=bearer(HUB))
+    assert r.status_code == 200 and r.json() == {"transport": "phone", "transport_source": "painel", "setup_ok": True}
+    assert fake_bus.redis.kv[whatsapp_phone.TRANSPORT_KEY] == "phone"
+    assert len(evo.bodies("/webhook/set/huda")) == 1 and evo.bodies("/instance/create") == []
+    st = client.get("/api/whatsapp-telefone/status", headers=bearer(HUB)).json()
+    assert st["transport"] == "phone" and st["transport_source"] == "painel"
+    r = client.post("/api/whatsapp-telefone/transport", json={"transport": "cloud"}, headers=bearer(HUB))
+    assert r.json() == {"transport": "cloud", "transport_source": "painel"}
+    assert fake_bus.redis.kv[whatsapp_phone.TRANSPORT_KEY] == "cloud"
+
+
+def test_status_com_phone_cria_instancia_ausente_idempotente(settings: Settings, client: TestClient, fake_bus: FakeBus,
+                                                             evo: FakeEvolution) -> None:
+    existentes: list[dict[str, Any]] = []
+    evo_open(evo, state="connecting", instancias=existentes)
+    auth = ("ceo", settings.dashboard_password)
+    st = client.get("/api/whatsapp-telefone/status", auth=auth).json()
+    assert st["setup_ok"] is True and len(evo.bodies("/instance/create")) == 1
+    assert len(evo.bodies("/webhook/set/huda")) == 1
+    existentes.append({"name": "huda"})
+    evo.calls.clear()
+    st = client.get("/api/whatsapp-telefone/status", auth=auth).json()
+    assert "setup_ok" not in st and evo.bodies("/instance/create") == [] and evo.bodies("/webhook/set/huda") == []
+
+
+def test_status_na_cloud_nao_configura_instancia(configure: Callable[..., Settings], client: TestClient,
+                                                 fake_bus: FakeBus, evo: FakeEvolution) -> None:
+    s = configure(WA_TRANSPORT="cloud")
+    evo_open(evo, state="close", instancias=[])
+    client.get("/api/whatsapp-telefone/status", auth=("ceo", s.dashboard_password))
+    assert evo.bodies("/instance/create") == [] and evo.bodies("/webhook/set/huda") == []
+
+
+async def test_despachante_obedece_o_redis(configure: Callable[..., Settings], senders: dict[str, list],
+                                           fake_bus: FakeBus) -> None:
+    configure(WA_TRANSPORT="cloud")
+    fake_bus.redis.kv[whatsapp_phone.TRANSPORT_KEY] = "phone"
+    assert await channels.whatsapp_send({"channel_user_id": AE, "text": "oi"}) == "id-phone"
+    ev = {"channel": "whatsapp", "channel_user_id": BR, "text": "Sua cotação", "purpose": "transactional"}
+    await channels.dispatch(ev)                         # Brasil: a trava da Cloud API não vale com phone do painel
+    assert senders["phone"][-1] == ev and senders["cloud"] == []
+
+    configure(WA_TRANSPORT="phone")
+    fake_bus.redis.kv[whatsapp_phone.TRANSPORT_KEY] = "cloud"
+    assert await channels.whatsapp_send({"channel_user_id": AE, "text": "oi"}) == "id-cloud"
+    assert await whatsapp_phone.effective_transport() == ("cloud", "painel")
+
+    del fake_bus.redis.kv[whatsapp_phone.TRANSPORT_KEY]  # sem escolha no painel: volta ao ambiente
+    assert await whatsapp_phone.effective_transport() == ("phone", "ambiente")
+
+
+async def test_queda_com_phone_do_painel_mantem_phone_e_alerta(configure: Callable[..., Settings],
+                                                               fake_bus: FakeBus) -> None:
+    configure(WA_TRANSPORT="cloud")
+    fake_bus.redis.kv[whatsapp_phone.TRANSPORT_KEY] = "phone"
+    await whatsapp_phone.handle_webhook({"event": "connection.update", "data": {"state": "open"}})
+    await whatsapp_phone.handle_webhook({"event": "connection.update", "data": {"state": "close", "statusReason": 401}})
+    [alerta] = fake_bus.on("alerts")
+    assert alerta["severity"] == "high" and "desconectou" in alerta["text"]
+    assert fake_bus.redis.kv[whatsapp_phone.TRANSPORT_KEY] == "phone"
+    assert await whatsapp_phone.effective_transport() == ("phone", "painel")

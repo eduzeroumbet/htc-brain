@@ -54,7 +54,24 @@ a cada 20 segundos.
   conectados > Conectar aparelho > Conectar com número de telefone, e digite o código de 8 caracteres.
 - "Reiniciar conexão" reconecta a sessão sem apagar nada. A tela não tem botão de apagar instância nem de logout.
 
+## Pelo HTC OS (painel da High Class)
+
+O HTC OS chama as rotas de máquina com `Authorization: Bearer <HTC_OS_HUB_TOKEN>` (o mesmo token de
+`/webhooks/htc-os/reply`; sem token configurado o Bearer não vale). O login do dashboard continua valendo nelas, e
+nenhuma outra rota do dashboard aceita o Bearer.
+
+- `GET /api/whatsapp-telefone/status`: estado, QR, `transport` efetivo e `transport_source` (`painel` ou `ambiente`).
+  Com transporte `phone` e a instância ausente na Evolution, cria a instância e aponta o webhook (idempotente).
+- `POST /api/whatsapp-telefone/pairing-code` `{"number": "5511…"}` e `POST /api/whatsapp-telefone/restart`.
+- `POST /api/whatsapp-telefone/transport` `{"transport": "phone"|"cloud"}`: grava a escolha no Redis
+  (`wa_phone:transport`, sem expiração), que vence `WA_TRANSPORT` sem reiniciar o cérebro. `phone` só com a instância
+  conectada (estado `open`); senão 409 `{"error": "telefone_desconectado"}`. Se a conexão cair com `phone` escolhido no
+  painel, o transporte continua `phone` (não troca sozinho) e sai o alerta alto de desconexão.
+
 ## Voltar para a Cloud API
+
+Se o transporte foi escolhido pelo HTC OS, volte por lá (`{"transport": "cloud"}`): a escolha do painel vence o `.env`.
+Se veio do ambiente:
 
 1. No `.env`, troque para `WA_TRANSPORT=cloud`.
 2. Recrie o cérebro: `make restart` (o `docker compose restart` não relê o `.env`).

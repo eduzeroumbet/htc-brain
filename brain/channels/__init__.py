@@ -26,8 +26,9 @@ log = structlog.get_logger(__name__)
 
 
 async def whatsapp_send(event: dict[str, Any]) -> str | None:
-    """Despachante do WhatsApp: WA_TRANSPORT=phone → telefone (Evolution API); senão Cloud API (padrão)."""
-    if whatsapp_phone.phone_transport():
+    """Despachante do WhatsApp: transporte escolhido no painel (Redis) ou, sem escolha, WA_TRANSPORT.
+    "phone" → telefone (Evolution API); senão Cloud API (padrão)."""
+    if await whatsapp_phone.is_phone():
         return await whatsapp_phone.send(event)
     return await whatsapp.send(event)
 
@@ -51,8 +52,9 @@ async def dispatch(event: dict[str, Any]) -> None:
         log.warning("marketing_blocked", lead_id=event.get("lead_id"), channel=event["channel"], author=event.get("author"),
                     purpose=event.get("purpose") or "unclassified", template=bool(event.get("template")), reason=motivo)
         return
-    if event["channel"] == "whatsapp" and delivery_failures.br_paused(event):
-        # Brasil pausado (WA_BR_DELIVERY_ENABLED=false, só na Cloud API): não chama a Graph API; registra e oferece outro canal
+    if event["channel"] == "whatsapp" and delivery_failures.br_paused(event) and not await whatsapp_phone.is_phone():
+        # Brasil pausado (WA_BR_DELIVERY_ENABLED=false, só na Cloud API): não chama a Graph API; registra e oferece outro canal.
+        # br_paused só olha WA_TRANSPORT; com "phone" escolhido no painel o envio vai pelo telefone e a trava não vale.
         await delivery_failures.handle_permanent_failure(
             category=delivery_failures.CAT_BR_PAUSED, source="guard", to=event["channel_user_id"],
             ref=delivery_failures.outbound_ref(event), lead_id=event.get("lead_id"))

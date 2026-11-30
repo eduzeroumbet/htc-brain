@@ -39,7 +39,7 @@
     <h2>Estado</h2>
     <p>Conexão: <span id="state" class="state">carregando</span></p>
     <p>Número conectado: <span id="number">-</span> <span id="profile" class="muted"></span></p>
-    <p class="muted">Transporte ativo (WA_TRANSPORT): <span id="transport">-</span> · instância: <span id="instance">-</span> · número público da Huda: <span id="huda">-</span></p>
+    <p class="muted">Transporte ativo: <span id="transport">-</span> · instância: <span id="instance">-</span> · número público da Huda: <span id="huda">-</span></p>
     <p id="error" class="err"></p>
     <button id="restart" class="secondary" type="button">Reiniciar conexão</button>
     <span id="restartMsg" class="muted"></span>
@@ -87,7 +87,8 @@
       $("state").className = "state " + (LABELS[st] ? st : "");
       $("number").textContent = s.number ? "+" + s.number : "-";
       $("profile").textContent = s.profile_name ? "(" + s.profile_name + ")" : "";
-      $("transport").textContent = s.transport || "-";
+      $("transport").textContent = s.transport
+        ? s.transport + (s.transport_source === "painel" ? " (escolhido no painel)" : " (WA_TRANSPORT)") : "-";
       $("instance").textContent = s.instance || "-";
       $("huda").textContent = s.huda_phone_number || "-";
       $("error").textContent = s.error || (s.configured ? "" : "EVOLUTION_API_KEY não configurada no .env.");
