@@ -71,8 +71,19 @@ async def commission_statement(args: dict[str, Any]) -> dict[str, Any]:
     total = round(sum(float(r["commission_usd"]) for r in rows), 2)
     if not rows:
         return ok({"period": period, "bookings": [], "total_commission_usd": 0, "note": "nenhuma reserva paga e viajada no período"})
-    pay = await db.fetchrow("INSERT INTO payables (category, description, amount_usd, currency, due_at) VALUES ('supplier', $1, $2, 'USD', $3) RETURNING id",
-                            f"Comissão {p['name']} {period}", total, date.today().replace(day=1))
+    # regenerar o extrato reaproveita a conta a pagar do período (antes criava outra a cada vez e a anterior ficava aberta,
+    # dobrando a obrigação); conta ainda não paga recebe o total novo, conta já paga fica como está
+    prev = await db.fetchrow("SELECT payable_id FROM commission_statements WHERE partner_id = $1 AND period = $2", args["partner_id"], period)
+    pay = None
+    if prev and prev.get("payable_id"):
+        pay = await db.fetchrow("SELECT id, status FROM payables WHERE id = $1", prev["payable_id"])
+        if pay and pay["status"] not in ("paid", "cancelled"):
+            await db.execute("UPDATE payables SET amount_usd = $2 WHERE id = $1", pay["id"], total)
+        elif pay and pay["status"] == "cancelled":
+            pay = None
+    if not pay:
+        pay = await db.fetchrow("INSERT INTO payables (category, description, amount_usd, currency, due_at) VALUES ('supplier', $1, $2, 'USD', $3) RETURNING id",
+                                f"Comissão {p['name']} {period}", total, date.today().replace(day=1))
     st = await db.fetchrow("""INSERT INTO commission_statements (partner_id, period, bookings, total_commission_usd, payable_id) VALUES ($1,$2,$3,$4,$5)
                               ON CONFLICT (partner_id, period) DO UPDATE SET bookings = EXCLUDED.bookings, total_commission_usd = EXCLUDED.total_commission_usd, payable_id = EXCLUDED.payable_id RETURNING id""",
                            args["partner_id"], period, [dict(r) for r in rows], total, pay["id"])  # type: ignore[index]

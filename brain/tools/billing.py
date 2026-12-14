@@ -43,14 +43,30 @@ async def open_receivables(args: dict[str, Any]) -> dict[str, Any]:
 
 @tool("record_payment_received", "Baixa (parcial ou total) de uma fatura. Atualiza status e caixa do dia.", {"receivable_id": str, "amount_usd": float, "reference": str})
 async def record_payment_received(args: dict[str, Any]) -> dict[str, Any]:
+    import math
     amt = float(args["amount_usd"])
-    row = await db.fetchrow("UPDATE receivables SET paid_usd = paid_usd + $2 WHERE id = $1 RETURNING amount_usd, paid_usd", args["receivable_id"], amt)
-    if not row:
-        return err("fatura não encontrada")
-    status = "paid" if float(row["paid_usd"]) >= float(row["amount_usd"]) - 0.01 else "partially_paid"
-    await db.execute("UPDATE receivables SET status = $2 WHERE id = $1", args["receivable_id"], status)
-    await db.execute("""INSERT INTO cashflow_daily (day, inflow_usd) VALUES (current_date, $1)
-                        ON CONFLICT (day) DO UPDATE SET inflow_usd = cashflow_daily.inflow_usd + EXCLUDED.inflow_usd""", amt)
+    if not (math.isfinite(amt) and amt > 0):
+        return err("valor da baixa precisa ser maior que zero")
+    ref = str(args.get("reference") or "").strip()[:200] or None
+    # Registro do recebimento, saldo, status e caixa na MESMA transação; a referência (comprovante, id do gateway) é única por
+    # fatura: antes ela era ignorada e reprocessar o mesmo comprovante de USD 300 creditava USD 600 na fatura e no caixa.
+    p = await db.pool()
+    async with p.acquire() as con, con.transaction():
+        cur = await con.fetchrow("SELECT amount_usd, paid_usd, status FROM receivables WHERE id = $1 FOR UPDATE", args["receivable_id"])
+        if not cur:
+            return err("fatura não encontrada")
+        novo_reg = await con.fetchval(
+            """INSERT INTO receivable_payments (receivable_id, amount_usd, reference) VALUES ($1, $2, $3)
+               ON CONFLICT (receivable_id, reference) WHERE reference IS NOT NULL DO NOTHING RETURNING id""", args["receivable_id"], amt, ref)
+        if not novo_reg:
+            return ok({"status": cur["status"], "paid_usd": float(cur["paid_usd"]), "duplicate": True, "note": "recebimento com esta referência já estava baixado"})
+        row = await con.fetchrow(
+            """UPDATE receivables SET paid_usd = paid_usd + $2,
+                 status = CASE WHEN paid_usd + $2 >= amount_usd - 0.01 THEN 'paid' ELSE 'partially_paid' END
+               WHERE id = $1 RETURNING amount_usd, paid_usd, status""", args["receivable_id"], amt)
+        await con.execute("""INSERT INTO cashflow_daily (day, inflow_usd) VALUES (current_date, $1)
+                             ON CONFLICT (day) DO UPDATE SET inflow_usd = cashflow_daily.inflow_usd + EXCLUDED.inflow_usd""", amt)
+    status = row["status"]
     return ok({"status": status, "paid_usd": float(row["paid_usd"])})
 
 
@@ -85,6 +101,9 @@ async def open_payables(args: dict[str, Any]) -> dict[str, Any]:
 @tool("mark_payable_paid", "Marca conta a pagar como paga (ou scheduled/disputed) e lança no caixa.", {"payable_id": str, "status": str, "reference": str})
 async def mark_payable_paid(args: dict[str, Any]) -> dict[str, Any]:
     status = args.get("status") or "paid"
+    # conta já paga marcada de novo como paga não lança outra saída no caixa (duas chamadas dobravam o outflow do dia)
+    if status == "paid" and (await db.fetchrow("SELECT status FROM payables WHERE id = $1", args["payable_id"]) or {}).get("status") == "paid":
+        return ok({"status": "paid", "already_paid": True})
     row = await db.fetchrow("UPDATE payables SET status = $2, paid_at = CASE WHEN $2 = 'paid' THEN now() ELSE paid_at END, reference = COALESCE($3, reference) WHERE id = $1 RETURNING amount_usd", args["payable_id"], status, args.get("reference"))
     if row and status == "paid":
         await db.execute("""INSERT INTO cashflow_daily (day, outflow_usd) VALUES (current_date, $1)

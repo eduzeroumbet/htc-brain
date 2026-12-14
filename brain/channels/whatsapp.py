@@ -74,6 +74,8 @@ async def handle_webhook(payload: dict[str, Any]) -> int:
                 elif t == "interactive":
                     i = msg["interactive"]
                     text = (i.get("button_reply") or i.get("list_reply") or {}).get("title", "")
+                elif t == "button":   # resposta rápida de template ("Stop promotions"): o texto do botão é a mensagem do cliente
+                    text = (msg.get("button") or {}).get("text") or (msg.get("button") or {}).get("payload") or "[button]"
                 elif t == "location":
                     text = f"[location] {msg['location'].get('latitude')},{msg['location'].get('longitude')}"
                 else:

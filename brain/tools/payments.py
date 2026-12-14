@@ -44,7 +44,14 @@ async def create_payment_link(args: dict[str, Any]) -> dict[str, Any]:
         return err("reserva não encontrada")
     mk = market(b["market_code"])
     gateway = (mk.get("payments") or {}).get("gateway", "stripe")
-    amount_usd = float(args.get("amount_usd") or b["total_usd"])
+    # o link não passa do saldo devedor: sem valor informado cobra o que falta (antes cobrava o total de novo, mesmo com
+    # parte já paga) e valor acima do saldo é recusado
+    saldo = round(float(b["total_usd"]) - float(b["paid_usd"] or 0), 2)
+    if saldo <= 0:
+        return err("reserva já quitada: não há saldo para cobrar")
+    amount_usd = float(args.get("amount_usd") or saldo)
+    if not amount_usd > 0 or amount_usd > saldo + 0.01:
+        return err(f"valor inválido: o saldo devedor da reserva é USD {saldo:.2f}")
     desc = f"{agency_config()['agency']['name']} · {b['ref']} · {args.get('kind') or 'pagamento'}"
     try:
         if gateway == "tap":
@@ -76,8 +83,17 @@ async def request_refund(args: dict[str, Any]) -> dict[str, Any]:
     b = await db.fetchrow("SELECT ref, market_code, paid_usd FROM bookings WHERE id = $1", args["booking_id"])
     if not b:
         return err("reserva não encontrada")
-    if amount > float(b["paid_usd"] or 0):
-        return err("valor acima do pago")
+    if not amount > 0:
+        return err("valor do reembolso precisa ser maior que zero")
+    # o que já foi reembolsado ou pedido (inclusive aguardando a CEO) sai do disponível: antes, 600 pagos aceitavam dois pedidos de 400
+    usado = await db.fetchrow(
+        """SELECT (SELECT COALESCE(SUM(amount_usd), 0) FROM payments WHERE booking_id = $1 AND kind = 'refund'
+                     AND status NOT IN ('failed', 'canceled', 'rejected')) AS ja,
+                  (SELECT COALESCE(SUM(amount_usd), 0) FROM decisions WHERE kind = 'refund' AND status = 'pending'
+                     AND context LIKE $2) AS pend""", args["booking_id"], f"%na reserva {b['ref']}:%")
+    ja, pend = float((usado or {}).get("ja") or 0), float((usado or {}).get("pend") or 0)
+    if amount > float(b["paid_usd"] or 0) - ja - pend + 0.005:
+        return err(f"valor acima do disponível para reembolso (pago {float(b['paid_usd'] or 0):.2f}, já reembolsado ou pedido {ja + pend:.2f})")
     if amount > float(autonomy["refund_usd_autonomous"]):
         await db.execute(
             """INSERT INTO decisions (kind, context, recommendation, requested_by, amount_usd, market_code)

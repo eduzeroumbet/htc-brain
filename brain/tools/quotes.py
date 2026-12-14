@@ -65,6 +65,8 @@ async def build_quote(args: dict[str, Any]) -> dict[str, Any]:
     for it in items_in:
         r = by_id[str(it["catalog_item_id"])]
         qty = int(it.get("qty") or 1)
+        if qty < 1:   # quantidade negativa abatia do subtotal sem passar pelo controle de desconto
+            return err("quantidade inválida: use 1 ou mais em cada item")
         mult = 1.0
         for rng, m in (r["seasonality"] or {}).items():
             a, b = rng.split("/")
@@ -152,6 +154,16 @@ async def accept_quote(args: dict[str, Any]) -> dict[str, Any]:
     q = await db.fetchrow("SELECT * FROM quotes WHERE id = $1", args["quote_id"])
     if not q or q["status"] not in ("sent", "accepted"):
         return err("cotação inválida para aceite")
+    # aceite repetido devolve a reserva que já existe (antes cada chamada criava outra reserva para a mesma cotação)
+    ja = await db.fetchrow("SELECT id, ref FROM bookings WHERE quote_id = $1 ORDER BY created_at LIMIT 1", q["id"])
+    if ja:
+        return ok({"booking_id": str(ja["id"]), "ref": ja["ref"], "requires_ceo_review": False, "reused": True})
+    if q["status"] == "sent" and q.get("valid_until") and q["valid_until"] < date.today():
+        return err(f"cotação vencida em {q['valid_until']}: gere uma nova (build_quote)")
+    # só um aceite passa daqui: quem perde a corrida devolve a reserva criada pelo outro
+    if q["status"] == "sent" and not await db.fetchrow("UPDATE quotes SET status = 'accepted', accepted_at = now() WHERE id = $1 AND status = 'sent' RETURNING id", q["id"]):
+        ja = await db.fetchrow("SELECT id, ref FROM bookings WHERE quote_id = $1 ORDER BY created_at LIMIT 1", q["id"])
+        return ok({"booking_id": str(ja["id"]), "ref": ja["ref"], "requires_ceo_review": False, "reused": True}) if ja else err("cotação em aceite por outro atendimento: tente de novo")
     dates = [i["date"] for i in q["items"] if i.get("date")]
     start, end = (min(dates), max(dates)) if dates else (None, None)
     ref = f"DXB-{date.today().year}-{uuid.uuid4().hex[:6].upper()}"

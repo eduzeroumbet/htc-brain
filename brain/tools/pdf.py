@@ -35,7 +35,7 @@ QUOTE_HTML = Template("""
 <div class="box"><b>Seus dados</b><br>{{ policies.data }}</div>
 <div class="lic">Serviços operados por fornecedores licenciados pela Dubai Department of Economy and Tourism. Esta cotação não inclui passagem aérea. {{ agency.legal_name }} · Licença DET {{ agency.det_license_number }}.</div>
 </body></html>
-""")
+""", autoescape=True)   # nome do cliente e título vêm de fora: sem escape, marcação neles entrava como HTML no PDF
 
 
 async def upload_bytes(key: str, data: bytes, content_type: str = "application/pdf") -> str:

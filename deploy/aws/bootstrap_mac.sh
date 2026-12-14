@@ -57,7 +57,7 @@ echo "chave: ${PUBKEY:0:40}...   IPv4: ${MYIP:-nenhum}   IPv6: ${MYIP6:-nenhum}"
 
 bold "4/6  Parâmetros da máquina"
 EMAIL="$OPERATOR_EMAIL"; ITYPE="$INSTANCE_TYPE"; TSKEY="$TAILSCALE_AUTH_KEY"
-echo "instância: $ITYPE · domínio: $DOMAIN · e-mail: $EMAIL · tailscale: ${TSKEY:+sim}${TSKEY:-não}"
+echo "instância: $ITYPE · domínio: $DOMAIN · e-mail: $EMAIL · tailscale: $([ -n "$TSKEY" ] && echo sim || echo não)"   # antes imprimia "sim" seguido da própria chave
 
 cat > terraform.tfvars <<EOF
 region         = "eu-west-1"
