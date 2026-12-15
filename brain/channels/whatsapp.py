@@ -17,11 +17,22 @@ log = structlog.get_logger(__name__)
 GRAPH = "https://graph.facebook.com/v21.0"
 AUDIO_FALLBACK = "[áudio recebido — transcrição indisponível: peça com jeito para escrever ou resuma o que entendeu]"
 
+_unsigned_warned = False   # aviso de webhook sem assinatura: uma vez por processo
+
 
 def verify_signature(body: bytes, signature_header: str | None) -> bool:
-    secret = get_settings().wa_app_secret
+    s = get_settings()
+    secret = s.wa_app_secret
     if not secret:
-        return True  # dev
+        # sem segredo não há como conferir: recusa, salvo WEBHOOK_ALLOW_UNSIGNED=true (aviso uma vez por processo)
+        global _unsigned_warned
+        if not s.webhook_allow_unsigned:
+            return False
+        if not _unsigned_warned:
+            _unsigned_warned = True
+            log.warning("webhook_unsigned_accepted", channel="whatsapp",
+                        hint="defina o segredo do app e desligue WEBHOOK_ALLOW_UNSIGNED")
+        return True
     if not signature_header or not signature_header.startswith("sha256="):
         return False
     digest = hmac.new(secret.encode(), body, hashlib.sha256).hexdigest()

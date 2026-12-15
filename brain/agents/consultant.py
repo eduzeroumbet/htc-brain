@@ -40,7 +40,6 @@ FAILURE_BRIDGES = {
 def _lang(event: dict, lead: dict) -> str:
     return ((event.get("language") or lead.get("language") or "pt").split("-")[0]).lower()
 RETRY_DELAYS_S = (120, 600)   # falha do agente: nova tentativa da mesma mensagem em 2 min (retry=1) e 10 min (retry=2)
-_tarefas: set[asyncio.Task] = set()
 
 
 class ConsultantAgent(BaseAgent):
@@ -185,7 +184,7 @@ class ConsultantAgent(BaseAgent):
                                              "ORDER BY created_at DESC LIMIT 1", conv_id)
                 if (last_out or {}).get("body") not in set(WAIT_NOTICES.values()):
                     await self._send(event, lead, conv, notice, result)
-            self._schedule_retry(event, retry + 1)
+            await self._schedule_retry(event, retry + 1)
             return
         trig = next((t for t in escalation_config()["triggers"] if t["id"] == "agent_failure"), {})
         try:
@@ -199,18 +198,13 @@ class ConsultantAgent(BaseAgent):
         if bridge:
             await self._send(event, lead, conv, bridge, result)
 
-    def _schedule_retry(self, event: dict[str, Any], retry: int) -> None:
-        """Tarefa de fundo: espera e republica o evento original em bus.INBOUND com retry (o orquestrador refaz a triagem e as notas)."""
+    async def _schedule_retry(self, event: dict[str, Any], retry: int) -> None:
+        """Agenda a republicação do evento original em bus.INBOUND com retry (o orquestrador refaz a triagem e as notas).
+        Durável (ZSET no Redis, devolvido pelo _retry_pump): em memória, um reinício do processo no intervalo apagava a
+        nova tentativa e o cliente ficava só com o aviso de espera."""
         delay = RETRY_DELAYS_S[retry - 1]
         again = {**{k: v for k, v in event.items() if k != "system_notes"}, "retry": retry}
-
-        async def _later() -> None:
-            await asyncio.sleep(delay)
-            await bus.publish(bus.INBOUND, again)
-
-        task = asyncio.create_task(_later(), name=f"consultant_retry:{retry}")
-        _tarefas.add(task)
-        task.add_done_callback(_tarefas.discard)
+        await bus.schedule_retry(bus.INBOUND, again, delay)
 
     async def team_brief(self, lead_id: str, text: str) -> None:
         """Resposta da equipe vinda do HTC OS no modo "brief": a Huda redige ao cliente no tom dela e envia pelo fluxo normal."""
@@ -258,7 +252,22 @@ class ConsultantAgent(BaseAgent):
                 raise
             finally:
                 keeper.cancel()
-            data = guardrails.parse_desk_output(result.text) or {"status": "escalated", "message": "", "quote_id": None}
+            data = guardrails.parse_desk_output(result.text) if result.status == "ok" else None
+            sem_texto = bool(data) and data["status"] == "sent" and (
+                guardrails.is_no_reply(data["message"]) or not guardrails.polish_reply(data["message"]))   # "enviada" sem texto não é envio
+            if not data or sem_texto:
+                # agente falhou (erro, timeout, pausa, orçamento, saída inválida): a solicitação sai da fila como escalada,
+                # então um humano precisa ser avisado de verdade (antes ficava 'escalated' em silêncio e sem mensagem)
+                data = {"status": "escalated", "message": "", "quote_id": data["quote_id"] if data else None}
+                log.error("proposal_desk_failed", request=ls.request_id[:8], status=result.status, error=(result.error or "")[:200])
+                try:
+                    await call_tool(handoff.escalate_to_human, {
+                        "lead_id": str(r["lead_id"]), "conversation_id": str(r["conversation_id"]) if r.get("conversation_id") else None,
+                        "trigger_id": "agent_failure",
+                        "summary": f"O balcão de propostas falhou ({result.status}) e o cliente não recebeu a proposta prometida. Pedido: {(r.get('summary') or '')[:300]}",
+                        "suggested_action": "Montar e enviar a proposta ao cliente pessoalmente."})
+                except Exception as exc:  # noqa: BLE001 — registra e segue para fechar a solicitação
+                    log.error("proposal_desk_handoff_failed", request=ls.request_id[:8], error=f"{type(exc).__name__}: {exc}"[:300])
             if not await lease.finish(db, ls, data["status"], data["quote_id"]):
                 log.warning("proposal_fenced_out", request=ls.request_id[:8], token=ls.token)   # outro worker assumiu: não envia
                 out.append(f"{ls.request_id[:8]}: descartada (lease perdido)")

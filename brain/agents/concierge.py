@@ -3,9 +3,13 @@ from __future__ import annotations
 
 from typing import Any
 
+import structlog
+
 from brain.core import bus, db, guardrails, jev
 from brain.core.agent_base import BaseAgent
 from brain.tools import catalog, crm, handoff, knowledge, names, ops
+
+log = structlog.get_logger(__name__)
 
 
 class ConciergeAgent(BaseAgent):
@@ -35,22 +39,35 @@ class ConciergeAgent(BaseAgent):
             "Varredura de clientes em viagem (clients_in_trip). Para cada um decida se há uma mensagem útil AGORA e só então escreva-a, "
             "no idioma do cliente, curta: D-1 → checklist (documentos, transfer, clima, vestimenta, câmbio) e vouchers; dia de chegada → "
             "boas-vindas + confirmação do transfer; dias de passeio → horário e ponto de encontro do dia; D-1 do retorno → check-out e transfer; "
-            "pós-retorno → agradecimento + pedido de avaliação + 1 sugestão de próxima viagem. Marque 'in_trip'/'completed' com set_booking_status. "
-            "Responda em JSON: [{lead_id, channel, channel_user_id, text}] só com as mensagens a enviar (pode ser lista vazia).",
+            "pós-retorno → agradecimento + pedido de avaliação; a sugestão de próxima viagem (1, opcional) vai em item SEPARADO com "
+            "\"marketing\": true, nunca no mesmo texto do agradecimento. Marque 'in_trip'/'completed' com set_booking_status. "
+            "Responda em JSON: [{lead_id, text, marketing}] só com as mensagens a enviar (pode ser lista vazia).",
             trigger="cron",
         )
         import json, re
         m = re.search(r"\[.*\]", result.text, re.S)
+        msgs: Any = []
         if m:
             try:
-                for msg in json.loads(m.group(0)):
-                    if guardrails.is_no_reply(msg.get("text") or ""):
-                        continue
-                    msg = {**msg, "text": guardrails.polish_reply(msg["text"])}
-                    if await bus.rate_limit(f"concierge:{msg['lead_id']}", limit=3, window_s=24 * 3600):
-                        await bus.publish(bus.OUTBOUND, {**msg, "author": "ai:concierge"})
-            except json.JSONDecodeError:
-                pass
+                msgs = json.loads(m.group(0))
+            except json.JSONDecodeError as exc:
+                log.error("concierge_messages_invalid_json", error=str(exc)[:200])
+        for msg in (msgs if isinstance(msgs, list) else []):
+            if not isinstance(msg, dict) or guardrails.is_no_reply(str(msg.get("text") or "")):
+                continue
+            # do JSON do modelo só valem lead_id, text e marketing; canal e destinatário vêm do banco
+            text = guardrails.polish_reply(str(msg.get("text") or ""))
+            dest = await db.lead_destino(msg.get("lead_id"))
+            if not dest or not text:
+                log.error("concierge_message_dropped", lead=str(msg.get("lead_id"))[:8], reason="lead_desconhecido" if text else "sem_texto")
+                continue
+            lead_id = str(dest["id"])
+            if await bus.rate_limit(f"concierge:{lead_id}", limit=3, window_s=24 * 3600):
+                event = {"lead_id": lead_id, "channel": dest["channel"], "channel_user_id": dest["channel_user_id"],
+                         "text": text, "author": "ai:concierge"}
+                if msg.get("marketing") is True:   # oferta comercial: o dispatch só envia com consentimento de marketing
+                    event["purpose"] = "marketing"
+                await bus.publish(bus.OUTBOUND, event)
         return result.text
 
     async def post_trip_feedback(self, lead_id: str, text: str) -> dict[str, Any]:

@@ -13,6 +13,7 @@ from typing import Any
 import httpx
 
 from brain.core import db, jev
+from brain.settings import agency_config
 from brain.tools import create_sdk_mcp_server, err, ok, tool
 
 SERVER = "social"
@@ -44,7 +45,7 @@ async def editorial_calendar(args: dict[str, Any]) -> dict[str, Any]:
     return ok({"items": rows, "days_without_posts": gaps, "pillars_last_14d": pillars})
 
 
-@tool("plan_post", "Cria uma peça social já com plataforma, horário, hashtags e brief de mídia; o Jev avalia o potencial (jev_quality) e a peça vai para compliance_review (ou direto a 'scheduled' se quality ≥ 0.8 e sem flags). Respeita o limite de caracteres da plataforma.", {
+@tool("plan_post", "Cria uma peça social já com plataforma, horário, hashtags e brief de mídia; o Jev avalia o potencial (jev_quality) e a peça vai para compliance_review (direto a 'scheduled' só se a agência não exigir Compliance, quality ≥ 0.8, sem flags e texto de até 3.000 caracteres). Respeita o limite de caracteres da plataforma.", {
     "market_code": str, "platform": str, "format": str, "pillar": str, "language": str, "title": str, "body": str, "hashtags": list, "media_brief": str, "scheduled_for": str, "repurposed_from": str, "experiment_id": str})
 async def plan_post(args: dict[str, Any]) -> dict[str, Any]:
     body = args["body"]
@@ -59,7 +60,10 @@ async def plan_post(args: dict[str, Any]) -> dict[str, Any]:
         "risky": {"type": "noul", "instructions": "Há algo que o Compliance reprovaria (preço sem 'a partir de', promessa, fato sem fonte, cliente identificado, álcool/roupa inadequada ao mercado)?"}})
     if ans:
         quality = round(ans.score("quality"), 3)
-        if quality >= 0.8 and ans.noul("risky") < 0.2 and ans.noul("has_cta") >= 0.5:
+        # o atalho para 'scheduled' só vale se o Jev leu o texto inteiro (ele recebe os 3.000 primeiros caracteres) e se a
+        # agência não exige Compliance antes de publicar (autonomy.content_publish_requires_compliance)
+        exige_compliance = bool((agency_config().get("autonomy") or {}).get("content_publish_requires_compliance", True))
+        if quality >= 0.8 and ans.noul("risky") < 0.2 and ans.noul("has_cta") >= 0.5 and len(body) <= 3000 and not exige_compliance:
             status = "scheduled"
     row = await db.fetchrow(
         """INSERT INTO content_items (market_code, pillar, format, channel, platform, language, title, body, hashtags, media_brief, status, scheduled_for, repurposed_from, experiment_id, jev_quality, created_by)

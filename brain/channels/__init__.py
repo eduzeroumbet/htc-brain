@@ -54,7 +54,7 @@ async def dispatch(event: dict[str, Any]) -> None:
         return
     if event["channel"] == "whatsapp" and delivery_failures.br_paused(event) and not await whatsapp_phone.is_phone():
         # Brasil pausado (WA_BR_DELIVERY_ENABLED=false, só na Cloud API): não chama a Graph API; registra e oferece outro canal.
-        # br_paused só olha WA_TRANSPORT; com "phone" escolhido no painel o envio vai pelo telefone e a trava não vale.
+        # is_phone é o transporte efetivo (painel, depois WA_TRANSPORT): pelo telefone a trava não vale.
         await delivery_failures.handle_permanent_failure(
             category=delivery_failures.CAT_BR_PAUSED, source="guard", to=event["channel_user_id"],
             ref=delivery_failures.outbound_ref(event), lead_id=event.get("lead_id"))

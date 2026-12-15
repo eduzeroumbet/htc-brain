@@ -155,7 +155,7 @@ class BaseAgent:
 
     # ───────── gate de risco (Jev) ─────────
     async def _pre_tool_use(self, input_data: dict[str, Any], tool_use_id: str | None, context: Any,
-                            denied: Iterable[str] = ()) -> dict[str, Any]:
+                            denied: Iterable[str] = (), contexto: str = "") -> dict[str, Any]:
         """Hook PreToolUse do SDK. 1) allowlist no servidor: ferramenta fora de `allowed` (inclusive as nativas do
         Claude Code, liberadas por bypassPermissions) ou em `denied` → nega, com ou sem Jev. 2) RISKY_TOOLS passam
         pelo Jev: block → nega; confirm → nega e pede decisão do CEO; allow → segue."""
@@ -168,7 +168,7 @@ class BaseAgent:
         if tool_name not in RISKY_TOOLS or not jev.enabled():
             return {}
         args = json.dumps(input_data.get("tool_input", {}), ensure_ascii=False, default=str)
-        ans = await jev.tool_risk(self.name, tool_name, args, self._current_context)
+        ans = await jev.tool_risk(self.name, tool_name, args, contexto)
         if not ans:
             return {}
         action = ans.choice("action", "allow")
@@ -183,8 +183,6 @@ class BaseAgent:
                     "permissionDecisionReason": f"Ação relevante (risco {risk:.2f}) exige decisão humana: registre com request_ceo_decision e informe que aguarda aprovação."}}
         return {}
 
-    _current_context: str = ""
-
     async def run(
         self,
         prompt: str,
@@ -198,7 +196,6 @@ class BaseAgent:
     ) -> AgentResult:
         started = time.perf_counter()
         trace = None
-        self._current_context = prompt[:2000]
         paused = await self._is_paused()
         if paused:
             await db.log_agent_run(agent=self.name, department=self.department, market_code=market_code, trigger=trigger,
@@ -254,9 +251,10 @@ class BaseAgent:
                        deny_tools: Iterable[str] = ()) -> AgentResult:
         servers = self.tools()
         denied = frozenset(deny_tools)   # por execução (o agente é compartilhado entre workers concorrentes)
+        contexto = prompt[:2000]         # idem: contexto do gate de risco desta execução, nunca na instância
 
         async def pre_tool_use(input_data: dict[str, Any], tool_use_id: str | None, context: Any) -> dict[str, Any]:
-            return await self._pre_tool_use(input_data, tool_use_id, context, denied=denied)
+            return await self._pre_tool_use(input_data, tool_use_id, context, denied=denied, contexto=contexto)
 
         # o hook roda sempre (allowlist no servidor); o gate do Jev dentro dele só age se o Jev estiver ligado
         hooks = {"PreToolUse": [HookMatcher(matcher=None, hooks=[pre_tool_use])]} if HookMatcher else None

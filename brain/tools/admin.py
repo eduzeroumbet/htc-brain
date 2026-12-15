@@ -18,7 +18,10 @@ async def sync_renewals_from_config(args: dict[str, Any]) -> dict[str, Any]:
     cfg = yaml.safe_load((CONFIG_DIR / "renewals_hcte.yaml").read_text(encoding="utf-8"))
     n = 0
     for it in cfg["items"]:
-        due = it["due"] if isinstance(it["due"], str) and it["due"][:4].isdigit() and len(it["due"]) == 10 else None
+        due = it["due"]
+        if isinstance(due, date):   # data sem aspas no YAML chega como date/datetime (antes virava vencimento nulo)
+            due = due.isoformat()[:10]
+        due = due if isinstance(due, str) and due[:4].isdigit() and len(due) == 10 else None
         await db.execute(
             """INSERT INTO renewals (id, name, due, recurrence, owner, action, note)
                VALUES ($1,$2,$3::text::date,$4,$5,$6,$7)

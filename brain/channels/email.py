@@ -34,7 +34,8 @@ async def poll() -> int:
     _, data = await client.search("UNSEEN")
     n = 0
     for uid in (data[0].split() if data and data[0] else []):
-        _, fetched = await client.fetch(uid.decode(), "(RFC822)")
+        # BODY.PEEK[] não marca \Seen: se a leitura ou o publish falhar, o e-mail volta no próximo UNSEEN
+        _, fetched = await client.fetch(uid.decode(), "(BODY.PEEK[])")
         raw = next((p for p in fetched if isinstance(p, (bytes, bytearray)) and len(p) > 100), None)
         if not raw:
             continue
@@ -43,7 +44,11 @@ async def poll() -> int:
         body = ""
         for part in msg.walk():
             if part.get_content_type() == "text/plain":
-                body += part.get_payload(decode=True).decode(part.get_content_charset() or "utf-8", errors="ignore")
+                payload = part.get_payload(decode=True) or b""
+                try:
+                    body += payload.decode(part.get_content_charset() or "utf-8", errors="ignore")
+                except LookupError:  # charset desconhecido (ex.: unknown-8bit)
+                    body += payload.decode("utf-8", errors="ignore")
         await bus.publish(bus.INBOUND, {
             "channel": "email", "channel_user_id": sender[1].lower(), "display_name": _decode(sender[0]), "email": sender[1].lower(),
             "text": f"Assunto: {_decode(msg.get('Subject'))}\n\n{body.strip()[:6000]}", "message_id": msg.get("Message-ID"),

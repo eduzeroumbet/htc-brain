@@ -24,10 +24,21 @@ GRAPH = "https://graph.facebook.com/v21.0"
 LEADGEN_FIELDS = "created_time,ad_id,adgroup_id,campaign_id,form_id,field_data"
 _transport: httpx.AsyncBaseTransport | None = None   # testes trocam por httpx.MockTransport (sem rede)
 
+_unsigned_warned = False   # aviso de webhook sem assinatura: uma vez por processo
+
 
 def verify_signature(body: bytes, signature_header: str | None) -> bool:
-    secret = get_settings().meta_app_secret
+    s = get_settings()
+    secret = s.meta_app_secret
     if not secret:
+        # sem segredo não há como conferir: recusa, salvo WEBHOOK_ALLOW_UNSIGNED=true (aviso uma vez por processo)
+        global _unsigned_warned
+        if not s.webhook_allow_unsigned:
+            return False
+        if not _unsigned_warned:
+            _unsigned_warned = True
+            log.warning("webhook_unsigned_accepted", channel="meta",
+                        hint="defina o segredo do app e desligue WEBHOOK_ALLOW_UNSIGNED")
         return True
     if not signature_header or not signature_header.startswith("sha256="):
         return False

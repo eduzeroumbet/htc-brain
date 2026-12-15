@@ -85,9 +85,9 @@ class FakeDB:
             return {"id": row["id"]}
         if s.startswith("SELECT 1 AS ok FROM htc_os_outbox WHERE event_id = $1"):
             return {"ok": 1} if any(r["event_id"] == a[0] for r in self.outbox) else None
-        if s.startswith("SELECT fingerprint FROM htc_os_outbox"):
+        if s.startswith("SELECT id, fingerprint FROM htc_os_outbox"):
             rows = [r for r in self.outbox if r["external_id"] == a[0] and r["event_type"] == "lead"]
-            return {"fingerprint": rows[-1]["fingerprint"]} if rows else None
+            return {"id": rows[-1]["id"], "fingerprint": rows[-1]["fingerprint"]} if rows else None
         if s.startswith("SELECT * FROM leads WHERE id = $1") or s.startswith("SELECT id FROM leads WHERE id = $1"):
             return self.leads.get(a[0])
         if s.startswith("SELECT * FROM leads WHERE channel = $1 AND channel_user_id = $2"):

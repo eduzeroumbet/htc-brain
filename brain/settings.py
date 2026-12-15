@@ -58,6 +58,8 @@ class Settings(BaseSettings):
     wa_access_token: str = Field("", alias="WA_ACCESS_TOKEN")
     wa_verify_token: str = Field("", alias="WA_VERIFY_TOKEN")
     wa_app_secret: str = Field("", alias="WA_APP_SECRET")
+    # sem WA_APP_SECRET/META_APP_SECRET o webhook recusa tudo; true = aceita sem assinatura (provisório, com aviso no log)
+    webhook_allow_unsigned: bool = Field(False, alias="WEBHOOK_ALLOW_UNSIGNED")
     meta_page_id: str = Field("", alias="META_PAGE_ID")
     meta_ig_account_id: str = Field("", alias="META_IG_ACCOUNT_ID")
     meta_page_access_token: str = Field("", alias="META_PAGE_ACCESS_TOKEN")

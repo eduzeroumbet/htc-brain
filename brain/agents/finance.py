@@ -56,9 +56,37 @@ class FinanceAgent(BaseAgent):
             trigger="cron")
         return result.text
 
-    async def on_payment_event(self, booking_id: str, amount_usd: float, kind: str) -> None:
-        """Webhook de pagamento → baixa a fatura correspondente sem LLM."""
-        r = await db.fetchrow("SELECT id FROM receivables WHERE booking_id = $1 AND status IN ('open','partially_paid','overdue') ORDER BY due_at LIMIT 1", booking_id)
-        if r and kind == "charge":
-            from brain.tools.billing import record_payment_received
-            await call_tool(record_payment_received, {"receivable_id": str(r["id"]), "amount_usd": amount_usd})
+    async def on_payment_event(self, booking_id: str, amount_usd: float, kind: str, reference: str | None = None) -> float:
+        """Webhook de pagamento → baixa as faturas da reserva sem LLM; devolve quanto baixou nesta chamada.
+        Uma fatura pendente (o caso normal): recebe o valor inteiro, como sempre. Mais de uma (depósito + saldo): o valor é
+        distribuído por vencimento, cada fatura até o seu saldo, e o que sobrar fica na última (antes ia tudo para a primeira:
+        depósito pago a mais e saldo em aberto recebendo cobrança). Com `reference` (id do pagamento no gateway) a chamada
+        é idempotente: o que já foi baixado com essa referência nas faturas da reserva é descontado."""
+        if kind != "charge":
+            return 0.0
+        restante = float(amount_usd)
+        if reference:
+            ja = await db.fetchrow(
+                """SELECT coalesce(sum(p.amount_usd), 0) AS v FROM receivable_payments p JOIN receivables r ON r.id = p.receivable_id
+                   WHERE r.booking_id = $1 AND p.reference = $2""", booking_id, reference)
+            restante -= float((ja or {}).get("v") or 0)
+        if restante < 0.01:
+            return 0.0
+        rows = await db.fetch("SELECT id, amount_usd, paid_usd FROM receivables WHERE booking_id = $1 "
+                              "AND status IN ('open','partially_paid','overdue') ORDER BY due_at", booking_id)
+        from brain.tools.billing import record_payment_received
+        baixado = 0.0
+        for i, r in enumerate(rows):
+            saldo = max(float(r["amount_usd"] or 0) - float(r["paid_usd"] or 0), 0.0)
+            parte = restante if i == len(rows) - 1 else round(min(restante, saldo), 2)
+            if parte < 0.01:
+                continue
+            args: dict[str, Any] = {"receivable_id": str(r["id"]), "amount_usd": parte}
+            if reference:
+                args["reference"] = reference
+            await call_tool(record_payment_received, args)
+            baixado += parte
+            restante -= parte
+            if restante < 0.01:
+                break
+        return baixado

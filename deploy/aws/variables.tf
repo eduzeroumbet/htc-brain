@@ -45,7 +45,7 @@ variable "admin_cidr" {
 }
 
 variable "tailscale_auth_key" {
-  description = "Opcional: auth key do Tailscale (tskey-auth-...). Com ela, SSH fica fechado ao público e você entra pela rede privada."
+  description = "Opcional: auth key do Tailscale (tskey-auth-...). Com ela, SSH fica fechado ao público e você entra pela rede privada. Use chave de uso único (one-off) e com validade curta: ela vai no user-data da instância."
   type        = string
   default     = ""
   sensitive   = true

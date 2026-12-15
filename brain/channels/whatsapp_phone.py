@@ -283,7 +283,7 @@ async def handle_webhook(payload: dict[str, Any]) -> int:
         await _on_qrcode(data if isinstance(data, dict) else {})
         return 0
     if event not in UPSERT_EVENTS:
-        log.debug("wa_phone_event_ignored", event=event)
+        log.debug("wa_phone_event_ignored", evolution_event=event)  # "event" é o nome reservado do structlog: passava duas vezes e levantava TypeError
         return 0
     items = data if isinstance(data, list) else (data.get("messages") if isinstance(data, dict) and
                                                   isinstance(data.get("messages"), list) else [data])

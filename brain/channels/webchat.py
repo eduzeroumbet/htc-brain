@@ -33,7 +33,9 @@ from brain.core import bus
 from brain.core.payment_webhook import SignatureError, verify_signature
 from brain.settings import get_settings
 
-_queues: dict[str, asyncio.Queue] = defaultdict(asyncio.Queue)
+QUEUE_MAX = 200   # respostas guardadas por sessão sem leitor; cheia, sai a mais antiga
+_queues: dict[str, asyncio.Queue] = defaultdict(lambda: asyncio.Queue(maxsize=QUEUE_MAX))
+_listeners: dict[str, int] = defaultdict(int)   # conexões SSE abertas por sessão
 
 
 def verify(raw_body: bytes, header: str | None, now: float | None = None) -> dict[str, Any]:
@@ -76,14 +78,27 @@ async def handle_post(payload: dict[str, Any]) -> int:
 
 
 async def send(event: dict[str, Any]) -> None:
-    await _queues[event["channel_user_id"]].put({"text": event["text"], "document_url": event.get("document_url")})
+    q = _queues[event["channel_user_id"]]
+    if q.full():
+        q.get_nowait()
+    q.put_nowait({"text": event["text"], "document_url": event.get("document_url")})
 
 
 async def stream(session_id: str) -> AsyncIterator[str]:
     q = _queues[session_id]
-    while True:
-        try:
-            item = await asyncio.wait_for(q.get(), timeout=25)
-            yield f"data: {json.dumps(item, ensure_ascii=False)}\n\n"
-        except asyncio.TimeoutError:
-            yield ": keepalive\n\n"
+    _listeners[session_id] += 1
+    try:
+        while True:
+            try:
+                item = await asyncio.wait_for(q.get(), timeout=25)
+                yield f"data: {json.dumps(item, ensure_ascii=False)}\n\n"
+            except asyncio.TimeoutError:
+                yield ": keepalive\n\n"
+    finally:
+        # conexão fechada: a fila vazia some (antes cada session_id visitado ficava na memória para sempre);
+        # com resposta ainda não entregue ou outra conexão da mesma sessão aberta, fica
+        _listeners[session_id] -= 1
+        if _listeners[session_id] <= 0:
+            _listeners.pop(session_id, None)
+            if q.empty() and _queues.get(session_id) is q:
+                _queues.pop(session_id, None)

@@ -1,17 +1,35 @@
 #!/usr/bin/env bash
 # Cria o .env a partir do .env.example gerando todos os segredos aleatórios e perguntando só o que é seu.
 # Uso (na VM): cd /opt/dubai-ai-agency && bash scripts/init_env.sh
+# Com .env já existente o script para sem mexer em nada. Para refazer do zero (senhas e FIELD_ENCRYPTION_KEY novas; o .env
+# atual vira .env.bak.<data>): bash scripts/init_env.sh --reiniciar
 set -euo pipefail
+umask 077   # .env, cópia de segurança e arquivo temporário nascem legíveis só pelo dono
 cd "$(dirname "$0")/.."
-[ -f .env ] && { cp .env ".env.bak.$(date +%s)"; echo "(.env existente salvo como backup)"; }
-cp .env.example .env
+if [ -f .env ]; then
+  if [ "${1:-}" != "--reiniciar" ]; then
+    echo "Já existe um .env aqui: nada foi alterado." >&2
+    echo "Rodar de novo trocaria a senha do Postgres (o banco continua com a antiga), a FIELD_ENCRYPTION_KEY (os backups antigos" >&2
+    echo "deixam de abrir com a chave nova) e apagaria as chaves preenchidas à mão. Para mudar um valor: nano .env" >&2
+    echo "Para refazer do zero mesmo assim: bash scripts/init_env.sh --reiniciar" >&2
+    exit 1
+  fi
+  cp .env ".env.bak.$(date +%s)"; echo "(.env existente salvo como backup)"
+fi
+# monta num arquivo temporário e só publica como .env no fim: interromper no meio não deixa .env pela metade
+ENVF=".env.novo.$$"
+trap 'rm -f "$ENVF"' EXIT
+cp .env.example "$ENVF"
+chmod 600 "$ENVF"
+export ENVF
 
 setv() { # setv CHAVE VALOR — substitui a linha CHAVE=... preservando o comentário ao lado
   local k="$1" v="$2"
   python3 - "$k" "$v" <<'PY'
 import re, sys
 k, v = sys.argv[1], sys.argv[2]
-p = ".env"; s = open(p, encoding="utf-8").read()
+import os
+p = os.environ["ENVF"]; s = open(p, encoding="utf-8").read()
 pat = re.compile(rf"^{re.escape(k)}=([^#\n]*)(\s*#.*)?$", re.M)
 if pat.search(s):
     s = pat.sub(lambda m: f"{k}={v}", s, count=1)
@@ -51,7 +69,8 @@ setv DASHBOARD_PASSWORD "$V"
 read -r -p "CEO_WHATSAPP (+9715XXXXXXXX, Enter para depois): " V; [ -n "$V" ] && setv CEO_WHATSAPP "$V"
 read -r -p "CEO_EMAIL (Enter para edu@zeroum.bet): " V; setv CEO_EMAIL "${V:-edu@zeroum.bet}"
 
-chmod 600 .env
+chmod 600 "$ENVF"
+mv -f "$ENVF" .env
 echo
 echo "== .env pronto (permissão 600). Variáveis ainda vazias (canais, pagamentos, fornecedores) entram depois com: nano .env"
 grep -E "^(DOMAIN|ANTHROPIC_API_KEY|JEV_API_KEY|CEO_WHATSAPP|CEO_EMAIL)=" .env | sed -E 's/#.*//; s/(KEY=)([^ ]{4})[^ ]+/\1\2******/'

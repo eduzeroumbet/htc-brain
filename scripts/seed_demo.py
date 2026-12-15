@@ -73,7 +73,7 @@ async def main() -> None:
                     await db.execute("INSERT INTO escalations (conversation_id, lead_id, trigger_id, severity, summary, status, opened_at, resolved_at) VALUES ($1,$2,$3,'medium','demo','resolved',$4,$4)",
                                      conv["id"], lead["id"], random.choice(["explicit_request", "low_confidence", "payment_threshold"]), d)  # type: ignore[index]
             for _ in range(bookings):
-                lead = await db.fetchrow("SELECT id FROM leads WHERE market_code = $1 AND created_at::date = $2 ORDER BY random() LIMIT 1", m, d)
+                lead = await db.fetchrow("SELECT id FROM leads WHERE market_code = $1 AND created_at::date = $2 AND channel_user_id LIKE 'demo-%' ORDER BY random() LIMIT 1", m, d)
                 if lead:
                     await db.execute("UPDATE leads SET stage = 'won' WHERE id = $1", lead["id"])
                     t = round(TICKET[m] * random.uniform(0.7, 1.3), 2)

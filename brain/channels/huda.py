@@ -110,5 +110,5 @@ async def handle(payload: dict[str, Any]) -> dict[str, Any]:
                                       "text": payload.get("summary") or "", "note": reason})
         await bus.publish(bus.ALERTS, {"kind": "handoff", "severity": "medium",
                                        "text": f"Huda transferiu {payload.get('name') or phone} ({lead.get('market_code') or '?'}): {(payload.get('summary') or reason)[:280]}"})
-    log.info("huda_event", event=event, lead_id=str(lead["id"]), market=lead.get("market_code"), fit=fit)
+    log.info("huda_event", huda_event_type=event, lead_id=str(lead["id"]), market=lead.get("market_code"), fit=fit)
     return {"ok": True, "lead_id": str(lead["id"]), "market_code": lead.get("market_code"), "jev_fit": fit}

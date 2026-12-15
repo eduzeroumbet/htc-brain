@@ -52,7 +52,7 @@ write_files:
       # backup nem começava
       0 4 * * * ubuntu cd /opt/dubai-ai-agency && [ -f .env ] && ./scripts/backup.sh >> /opt/dubai-ai-agency/backup.log 2>&1 && aws s3 sync backups/ s3://${backup_bucket}/dumps/ --region ${aws_region} --storage-class STANDARD_IA >> /var/log/brain-backup.log 2>&1
   - path: /usr/local/bin/brain-bootstrap.sh
-    permissions: "0755"
+    permissions: "0700"   # só root: o script traz a chave do Tailscale até ela ser apagada abaixo
     content: |
       #!/usr/bin/env bash
       set -euo pipefail
@@ -95,6 +95,8 @@ write_files:
       # Tailscale: SSH privado, sem porta pública
       curl -fsSL https://tailscale.com/install.sh | sh
       tailscale up --authkey='${tailscale_auth_key}' --ssh --hostname=hcte-brain
+      # a chave não fica no disco depois do registro (o user-data da instância ainda a contém: use chave de uso único)
+      sed -i "s/--authkey='[^']*'/--authkey='removida'/" /usr/local/bin/brain-bootstrap.sh
       %{ endif ~}
 
       # código da máquina

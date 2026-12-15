@@ -134,6 +134,17 @@ async def purge_expired_pii() -> int:
     return n
 
 
+async def lead_destino(lead_id: Any) -> dict[str, Any] | None:
+    """Canal e destinatário do lead conforme o banco. Para mensagens cujo lead_id veio do texto de um modelo: o destino
+    nunca sai do JSON gerado (lead de A com número de B mandava dados de A para B). None se o id não é de um lead."""
+    import uuid
+    try:
+        lid = str(uuid.UUID(str(lead_id)))
+    except (ValueError, AttributeError, TypeError):
+        return None
+    return await fetchrow("SELECT id, channel, channel_user_id FROM leads WHERE id = $1", lid)
+
+
 async def rollup_kpis(day: date | None = None) -> None:
     """Consolida kpis_daily para o dia (por mercado e total). Chamado pelo Financeiro à noite e pelo dashboard sob demanda."""
     d = day or (date.today() - timedelta(days=0))
@@ -170,7 +181,13 @@ async def rollup_kpis(day: date | None = None) -> None:
         INSERT INTO kpis_daily (day, market_code, leads_new, leads_qualified, quotes_sent, bookings, revenue_usd, margin_usd,
                                 ad_spend_usd, token_cost_usd, conversations, escalations, first_response_p50_s, csat_avg, content_published)
         SELECT day, 'ALL', sum(leads_new), sum(leads_qualified), sum(quotes_sent), sum(bookings), sum(revenue_usd), sum(margin_usd),
-               sum(ad_spend_usd), sum(token_cost_usd), sum(conversations), sum(escalations), avg(first_response_p50_s), avg(csat_avg), sum(content_published)
+               sum(ad_spend_usd), sum(token_cost_usd), sum(conversations), sum(escalations),
+               -- mediana e CSAT do total saem das conversas do dia (média de medianas/médias por mercado distorce)
+               (SELECT percentile_cont(0.5) WITHIN GROUP (ORDER BY c.first_response_ms)/1000.0 FROM conversations c
+                  JOIN leads l ON l.id = c.lead_id JOIN markets m ON m.code = l.market_code WHERE c.started_at::date = $1),
+               (SELECT avg(c.csat) FROM conversations c
+                  JOIN leads l ON l.id = c.lead_id JOIN markets m ON m.code = l.market_code WHERE c.closed_at::date = $1),
+               sum(content_published)
         FROM kpis_daily WHERE day = $1 AND market_code <> 'ALL' GROUP BY day
         ON CONFLICT (day, market_code) DO UPDATE SET
           leads_new = EXCLUDED.leads_new, leads_qualified = EXCLUDED.leads_qualified, quotes_sent = EXCLUDED.quotes_sent,
