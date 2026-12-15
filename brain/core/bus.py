@@ -23,6 +23,7 @@ import structlog
 log = structlog.get_logger(__name__)
 
 INBOUND, OUTBOUND, TASKS, ALERTS = "inbound", "outbound", "tasks", "alerts"
+CLAIM_IDLE_MS = 600_000   # entrega de outro consumidor só é reclamada depois de 10 min parada
 _client: aioredis.Redis | None = None
 
 
@@ -48,15 +49,39 @@ async def ensure_group(stream: str, group: str) -> None:
 
 
 async def consume(stream: str, group: str, consumer: str, block_ms: int = 2000) -> AsyncIterator[tuple[str, dict[str, Any]]]:
-    """Itera eventos do grupo; o chamador deve dar ack(). Na partida, reclama mensagens pendentes de consumidores mortos."""
+    """Itera eventos do grupo; o chamador deve dar ack(). Na partida, retoma as pendências deste consumidor (entregues e
+    sem ack: o processo reiniciou no meio) e reclama as de consumidores mortos."""
     await ensure_group(stream, group)
-    try:  # XAUTOCLAIM: entregas que ficaram presas (processo reiniciado no meio) voltam para este consumidor
-        claimed = await client().xautoclaim(stream, group, consumer, min_idle_time=60_000, start_id="0-0", count=10)
-        for msg_id, fields in (claimed[1] if claimed else []):
-            if fields:
+    # 1) pendências do PRÓPRIO consumidor (os nomes são fixos: inbound-0…): não dependem de tempo parado. Só o que está na
+    #    PEL volta — o que já teve ack não está lá. O cursor avança pelo id, então cada pendência sai uma vez por partida.
+    cursor = "0"
+    while True:
+        try:
+            resp = await client().xreadgroup(group, consumer, {stream: cursor}, count=10)
+        except Exception as exc:  # noqa: BLE001 — segue para as mensagens novas; a próxima partida tenta de novo
+            log.error("redis_pending_read_failed", stream=stream, consumer=consumer, error=f"{type(exc).__name__}: {exc}"[:200])
+            break
+        entries = [e for _stream, es in (resp or []) for e in es]
+        if not entries:
+            break
+        for msg_id, fields in entries:
+            cursor = msg_id
+            if fields and "json" in fields:   # entrada apagada do stream vem sem campos
                 yield msg_id, json.loads(fields["json"])
-    except Exception:  # noqa: BLE001
-        pass
+    # 2) XAUTOCLAIM: entregas presas em OUTROS consumidores. O tempo parado fica acima da duração de um agente (até 240 s,
+    #    com nova tentativa de sessão): com 60 s um worker reiniciado pegava trabalho ainda em execução em outro.
+    try:
+        start = "0-0"
+        while True:
+            claimed = await client().xautoclaim(stream, group, consumer, min_idle_time=CLAIM_IDLE_MS, start_id=start, count=10)
+            for msg_id, fields in (claimed[1] if claimed else []):
+                if fields:
+                    yield msg_id, json.loads(fields["json"])
+            start = claimed[0] if claimed else "0-0"
+            if start in ("0-0", b"0-0"):
+                break
+    except Exception as exc:  # noqa: BLE001
+        log.error("redis_autoclaim_failed", stream=stream, consumer=consumer, error=f"{type(exc).__name__}: {exc}"[:200])
     while True:
         try:
             resp = await client().xreadgroup(group, consumer, {stream: ">"}, count=10, block=block_ms)

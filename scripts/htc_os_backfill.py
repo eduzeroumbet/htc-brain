@@ -24,15 +24,19 @@ async def candidatos(dias: int) -> list[dict[str, Any]]:
            FROM leads l LEFT JOIN conversations c ON c.lead_id = l.id
            WHERE coalesce(c.last_message_at, l.updated_at) >= now() - make_interval(days => $1) AND l.channel = ANY($2::text[])
            ORDER BY l.id, c.last_message_at DESC NULLS LAST""", dias, list(htc_os.CANAIS))
+    # a última troca de todas as conversas numa consulta só (antes era uma consulta por lead, inclusive com --seco)
+    por_conversa: dict[Any, dict[str, dict[str, Any]]] = {}
+    convs = [lead["conversation_id"] for lead in leads if lead.get("conversation_id")]
+    if convs:
+        rows = await db.fetch(
+            """SELECT DISTINCT ON (conversation_id, direction) conversation_id, id, direction, body, created_at FROM messages
+               WHERE conversation_id = ANY($1::uuid[]) AND body IS NOT NULL AND (direction = 'out' OR author = 'client')
+               ORDER BY conversation_id, direction, created_at DESC""", convs)
+        for r in rows:
+            por_conversa.setdefault(r["conversation_id"], {})[r["direction"]] = r
     out = []
     for lead in leads:
-        ultimas: dict[str, dict[str, Any]] = {}
-        if lead.get("conversation_id"):
-            rows = await db.fetch(
-                """SELECT DISTINCT ON (direction) id, direction, body, created_at FROM messages
-                   WHERE conversation_id = $1 AND body IS NOT NULL AND (direction = 'out' OR author = 'client')
-                   ORDER BY direction, created_at DESC""", lead["conversation_id"])
-            ultimas = {r["direction"]: r for r in rows}
+        ultimas = por_conversa.get(lead.get("conversation_id"), {})
         cli, huda = ultimas.get("in"), ultimas.get("out")
         sem_resposta = bool(cli and (not huda or huda["created_at"] < cli["created_at"]))
         out.append({"lead": lead, "in": cli, "out": huda, "sem_resposta": sem_resposta})

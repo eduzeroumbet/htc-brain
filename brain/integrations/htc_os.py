@@ -351,12 +351,13 @@ async def sincronizar_lead(lead: dict[str, Any]) -> bool:
     fp = impressao(lead)
     ext = external_id(lead["channel"], lead["channel_user_id"])
     ultimo = await db.fetchrow(
-        "SELECT fingerprint FROM htc_os_outbox WHERE external_id = $1 AND event_type = 'lead' ORDER BY id DESC LIMIT 1", ext)
+        "SELECT id, fingerprint FROM htc_os_outbox WHERE external_id = $1 AND event_type = 'lead' ORDER BY id DESC LIMIT 1", ext)
     anterior = (ultimo or {}).get("fingerprint")
     if anterior == fp:
         return False
-    # determinístico: duas trocas simultâneas com o mesmo perfil geram o mesmo event_id (um envio só)
-    payload = montar_evento("lead", lead, event_id=f"lead:{ext}:{fp[:16]}:{(anterior or '0')[:8]}")
+    # determinístico: duas trocas simultâneas com o mesmo perfil geram o mesmo event_id (um envio só). O id da última linha
+    # (e não a impressão dela) entra na chave: A→B→A→B repetia o event_id da primeira A→B e a troca era descartada.
+    payload = montar_evento("lead", lead, event_id=f"lead:{ext}:{fp[:16]}:{(ultimo or {}).get('id') or 0}")
     await publicar(payload, fingerprint=fp)
     return True
 
@@ -492,7 +493,7 @@ def _ja_feito(row: dict[str, Any]) -> tuple[int, dict[str, Any]]:
 async def responder(body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
     """Resposta da equipe vinda do painel. Devolve (status HTTP, corpo)."""
     from brain import channels
-    from brain.channels import delivery_failures
+    from brain.channels import delivery_failures, whatsapp_phone
 
     request_id = str(body.get("request_id") or "").strip()[:200]
     texto = str(body.get("text") or "").strip()
@@ -533,16 +534,26 @@ async def responder(body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
 
     if modo == "brief":
         # o consultor redige no tom da Huda e envia pelo fluxo normal (orchestrator.handle_task → consultant.team_brief)
-        await bus.publish(bus.TASKS, {"agent": "consultant", "task": "team_brief", "lead_id": lead_id, "text": texto[:4000]})
+        try:
+            await bus.publish(bus.TASKS, {"agent": "consultant", "task": "team_brief", "lead_id": lead_id, "text": texto[:4000]})
+        except Exception as exc:  # noqa: BLE001 — sem isto a linha ficava 'processing' e o reenvio recebia 409 para sempre
+            await _marcar_resposta(request_id, "failed", erro=_erro(exc))
+            log.error("htc_os_reply_brief_failed", request_id=request_id, lead_id=lead_id, error=_erro(exc))
+            return 502, {"error": "falha_no_envio"}
         await _marcar_resposta(request_id, "queued")
         log.info("htc_os_reply_briefed", request_id=request_id, lead_id=lead_id, author=autor)
         return 200, {"ok": True, "message_id": None, "queued": True}
 
-    conv = await db.open_conversation(lead_id, canal)
+    try:
+        conv = await db.open_conversation(lead_id, canal)
+    except Exception as exc:  # noqa: BLE001 — idem: libera o request_id para nova tentativa
+        await _marcar_resposta(request_id, "failed", erro=_erro(exc))
+        log.error("htc_os_reply_send_failed", request_id=request_id, lead_id=lead_id, error=_erro(exc))
+        return 502, {"error": "falha_no_envio"}
     conv_id = str(conv["id"])
     ev = {"channel": canal, "channel_user_id": cuid, "text": texto, "lead_id": lead_id, "conversation_id": conv_id,
           "author": "ai:consultant", "purpose": "session_reply", "outbound_id": f"htc_os:{request_id}"}
-    if canal == "whatsapp" and delivery_failures.br_paused(ev):
+    if canal == "whatsapp" and delivery_failures.br_paused(ev) and not await whatsapp_phone.is_phone():
         await _marcar_resposta(request_id, "failed", erro="whatsapp_br_pausado")
         return 409, {"error": "whatsapp_br_pausado"}
     try:

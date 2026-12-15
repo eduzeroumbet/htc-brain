@@ -69,7 +69,13 @@ def ctx(monkeypatch: pytest.MonkeyPatch) -> Ctx:
         c.published.append((stream, event))
         return "1-0"
 
+    async def schedule_retry(stream: str, event: dict[str, Any], delay_s: float) -> None:
+        # a nova tentativa é agendada no bus (durável), não mais numa tarefa em memória com asyncio.sleep
+        c.sleeps.append(delay_s)
+        c.published.append((stream, event))
+
     monkeypatch.setattr(bus, "publish", publish)
+    monkeypatch.setattr(bus, "schedule_retry", schedule_retry)
     monkeypatch.setattr(mod.htc_os, "ao_trocar", lambda *a, **k: None)
 
     real_sleep = asyncio.sleep
@@ -94,8 +100,7 @@ def ctx(monkeypatch: pytest.MonkeyPatch) -> Ctx:
 
 
 async def drenar() -> None:
-    while mod._tarefas:
-        await asyncio.gather(*list(mod._tarefas))
+    await asyncio.sleep(0)   # o retry já foi agendado no bus dentro do handle_inbound; nada fica em segundo plano
 
 
 async def test_primeira_falha_envia_aviso_uma_vez_e_agenda_retry(ctx: Ctx) -> None:

@@ -42,6 +42,8 @@ async def create_payment_link(args: dict[str, Any]) -> dict[str, Any]:
     b = await db.fetchrow("SELECT b.*, l.display_name FROM bookings b JOIN leads l ON l.id = b.lead_id WHERE b.id = $1", args["booking_id"])
     if not b:
         return err("reserva não encontrada")
+    if b["status"] == "cancelled":
+        return err("reserva cancelada: não gere link de pagamento")
     mk = market(b["market_code"])
     gateway = (mk.get("payments") or {}).get("gateway", "stripe")
     # o link não passa do saldo devedor: sem valor informado cobra o que falta (antes cobrava o total de novo, mesmo com
@@ -102,9 +104,12 @@ async def request_refund(args: dict[str, Any]) -> dict[str, Any]:
             amount, b["market_code"],
         )
         return ok({"status": "pending_ceo", "amount_usd": amount})
+    # o reembolso sai pelo gateway da cobrança da reserva (antes ia sempre como Stripe, inclusive em reserva paga pela Tap);
+    # sem cobrança registrada continua Stripe
+    cobr = await db.fetchrow("SELECT gateway FROM payments WHERE booking_id = $1 AND kind = 'charge' ORDER BY created_at DESC LIMIT 1", args["booking_id"])
     await db.execute(
-        "INSERT INTO payments (booking_id, gateway, amount_usd, currency, kind, status) VALUES ($1,'stripe',$2,'USD','refund','requested')",
-        args["booking_id"], amount,
+        "INSERT INTO payments (booking_id, gateway, amount_usd, currency, kind, status) VALUES ($1,$3,$2,'USD','refund','requested')",
+        args["booking_id"], amount, (cobr or {}).get("gateway") or "stripe",
     )
     await db.execute("UPDATE bookings SET payment_status = 'partial_refund' WHERE id = $1", args["booking_id"])
     return ok({"status": "requested", "amount_usd": amount})

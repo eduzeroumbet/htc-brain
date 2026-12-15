@@ -51,12 +51,15 @@ async def main(directory: str, close_pool: bool = True) -> None:
             continue
         meta, sections = parse(path)
         raw = path.read_text(encoding="utf-8")
-        if SECRET_PATTERNS.search(raw) and "credencial" not in raw.lower():
+        if SECRET_PATTERNS.search(raw):   # sem exceção: a palavra "credencial" no arquivo desligava a recusa inteira
             print(f"RECUSADO (possível credencial): {path}")
             continue
         topic = meta.get("topic") or path.stem
         source = meta.get("source") or str(path)
-        await db.execute("DELETE FROM knowledge_chunks WHERE topic = $1 AND source_url = $2", topic, source)
+        if not sections:   # arquivo sem nenhuma seção aproveitável apagava o tópico inteiro e ainda imprimia "ok"
+            print(f"PULADO (nenhuma seção com mais de 40 caracteres; conteúdo anterior mantido): {path}")
+            continue
+        chunks = []
         for title, body in sections:
             content = f"# {title}\n\n{body}"
             vec = None
@@ -64,12 +67,17 @@ async def main(directory: str, close_pool: bool = True) -> None:
                 vec = str(await embed(content))
             except Exception:  # noqa: BLE001 — sem embeddings, busca textual
                 pass
-            await db.execute(
-                """INSERT INTO knowledge_chunks (market_code, topic, source_url, source_date, language, content, embedding, valid_until)
-                   VALUES ($1,$2,$3,current_date,$4,$5,$6::vector, CASE WHEN $7::int IS NULL THEN NULL ELSE current_date + $7::int END)""",
-                meta.get("market_code"), topic, source, meta.get("language", "pt"), content, vec, meta.get("valid_days"),
-            )
-            total += 1
+            chunks.append((content, vec))
+        # troca do tópico numa transação só: se um INSERT falhar, a versão anterior continua inteira
+        async with (await db.pool()).acquire() as con, con.transaction():
+            await con.execute("DELETE FROM knowledge_chunks WHERE topic = $1 AND source_url = $2", topic, source)
+            for content, vec in chunks:
+                await con.execute(
+                    """INSERT INTO knowledge_chunks (market_code, topic, source_url, source_date, language, content, embedding, valid_until)
+                       VALUES ($1,$2,$3,current_date,$4,$5,$6::vector, CASE WHEN $7::int IS NULL THEN NULL ELSE current_date + $7::int END)""",
+                    meta.get("market_code"), topic, source, meta.get("language", "pt"), content, vec, meta.get("valid_days"),
+                )
+                total += 1
         print(f"ok {path} → {len(sections)} chunks (topic={topic})")
     print(f"total: {total} chunks")
     if close_pool:

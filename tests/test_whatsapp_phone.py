@@ -319,7 +319,8 @@ async def test_br_com_phone_nao_e_bloqueado(configure: Callable[..., Settings], 
                                             fake_bus: FakeBus) -> None:
     ev = {"channel": "whatsapp", "channel_user_id": BR, "text": "Sua cotação", "purpose": "transactional"}
     s = configure()
-    assert s.wa_br_delivery_enabled is False and df.br_paused(ev) is False
+    # br_paused não olha mais o transporte (quem decide é o dispatch, pelo transporte efetivo): pelo telefone o envio sai
+    assert s.wa_br_delivery_enabled is False and df.br_paused(ev) is True
     await channels.dispatch(ev)
     assert senders["phone"] == [ev]
     configure(WA_TRANSPORT="cloud")              # na Cloud API a trava continua valendo

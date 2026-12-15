@@ -64,9 +64,14 @@ async def build_quote(args: dict[str, Any]) -> dict[str, Any]:
     lines, subtotal, net_total = [], 0.0, 0.0
     for it in items_in:
         r = by_id[str(it["catalog_item_id"])]
-        qty = int(it.get("qty") or 1)
-        if qty < 1:   # quantidade negativa abatia do subtotal sem passar pelo controle de desconto
-            return err("quantidade inválida: use 1 ou mais em cada item")
+        # quantidade negativa abatia do subtotal sem passar pelo controle de desconto; 0 virava 1 e 2.9 virava 2 sem aviso.
+        # Só o campo ausente vale 1.
+        qty = it.get("qty")
+        qty = 1 if qty is None else int(qty) if isinstance(qty, str) and qty.strip().isdigit() else qty
+        if isinstance(qty, float) and qty.is_integer():
+            qty = int(qty)
+        if isinstance(qty, bool) or not isinstance(qty, int) or qty < 1:
+            return err("quantidade inválida: use um número inteiro, 1 ou mais, em cada item")
         mult = 1.0
         for rng, m in (r["seasonality"] or {}).items():
             a, b = rng.split("/")
@@ -80,6 +85,8 @@ async def build_quote(args: dict[str, Any]) -> dict[str, Any]:
                       "unit_sell_usd": unit_sell, "unit_net_usd": unit_net, "price_basis": r["price_basis"]})
 
     disc = float(args.get("discount_pct") or 0)
+    if not 0 <= disc <= 100:   # desconto negativo saía como 'sent' com total acima do subtotal
+        return err("desconto inválido: use um percentual entre 0 e 100")
     autonomy = agency_config()["autonomy"]
     status, approved_by = "sent", "ai"
     if disc > float(autonomy["discount_max_pct_ceo_agent"]):
@@ -151,14 +158,15 @@ async def render_quote_pdf(args: dict[str, Any]) -> dict[str, Any]:
 
 @tool("accept_quote", "Marca a cotação como aceita e cria a reserva em 'confirming'. Retorna booking ref.", {"quote_id": str})
 async def accept_quote(args: dict[str, Any]) -> dict[str, Any]:
-    q = await db.fetchrow("SELECT * FROM quotes WHERE id = $1", args["quote_id"])
+    # "vencida" é decidida pelo relógio do banco: date.today() do processo pode estar em outro fuso e aceitar cotação vencida por algumas horas
+    q = await db.fetchrow("SELECT *, (valid_until < current_date) AS vencida FROM quotes WHERE id = $1", args["quote_id"])
     if not q or q["status"] not in ("sent", "accepted"):
         return err("cotação inválida para aceite")
     # aceite repetido devolve a reserva que já existe (antes cada chamada criava outra reserva para a mesma cotação)
     ja = await db.fetchrow("SELECT id, ref FROM bookings WHERE quote_id = $1 ORDER BY created_at LIMIT 1", q["id"])
     if ja:
         return ok({"booking_id": str(ja["id"]), "ref": ja["ref"], "requires_ceo_review": False, "reused": True})
-    if q["status"] == "sent" and q.get("valid_until") and q["valid_until"] < date.today():
+    if q["status"] == "sent" and q.get("valid_until") and q.get("vencida"):
         return err(f"cotação vencida em {q['valid_until']}: gere uma nova (build_quote)")
     # só um aceite passa daqui: quem perde a corrida devolve a reserva criada pelo outro
     if q["status"] == "sent" and not await db.fetchrow("UPDATE quotes SET status = 'accepted', accepted_at = now() WHERE id = $1 AND status = 'sent' RETURNING id", q["id"]):
@@ -171,10 +179,14 @@ async def accept_quote(args: dict[str, Any]) -> dict[str, Any]:
     autonomy = agency_config()["autonomy"]
     row = await db.fetchrow(
         """INSERT INTO bookings (ref, lead_id, quote_id, market_code, travel_start, travel_end, items, total_usd, net_cost_usd, margin_usd, pii_purge_after)
-           VALUES ($1,$2,$3,$4,$5::text::date,$6::text::date,$7,$8,$9,$10, ($6::text::date + $11::int)) RETURNING id, ref""",
+           VALUES ($1,$2,$3,$4,$5::text::date,$6::text::date,$7,$8,$9,$10, ($6::text::date + $11::int))
+           ON CONFLICT DO NOTHING RETURNING id, ref""",
         ref, q["lead_id"], q["id"], q["market_code"], start, end, q["items"], q["total_usd"], round(net, 2),
         round(float(q["total_usd"]) - net, 2), get_settings().pii_retention_days_after_trip,
     )
+    if row is None:  # outro aceite criou a reserva desta cotação no mesmo instante (índice único da migração 017)
+        ja = await db.fetchrow("SELECT id, ref FROM bookings WHERE quote_id = $1 ORDER BY created_at LIMIT 1", q["id"])
+        return ok({"booking_id": str(ja["id"]), "ref": ja["ref"], "requires_ceo_review": False, "reused": True}) if ja else err("não foi possível criar a reserva agora: tente de novo")
     await db.execute("UPDATE quotes SET status = 'accepted', accepted_at = now() WHERE id = $1", q["id"])
     await db.execute("UPDATE leads SET stage = 'won' WHERE id = $1", q["lead_id"])
     needs_ceo = float(q["total_usd"]) >= float(autonomy["booking_value_usd_requires_ceo"])

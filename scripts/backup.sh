@@ -2,7 +2,23 @@
 # Dump criptografado do banco (brain + chatwoot) para ./backups e, se configurado, para o MinIO/S3.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-source .env
+# O .env não é executado como shell (antes: "source .env"): senha com espaço abortava o backup e $(...) seria executado.
+# Lê só as três chaves usadas aqui, como texto; aceita valor entre aspas e comentário depois do valor.
+envv() {
+  local l
+  l=$(grep -E "^[[:space:]]*(export[[:space:]]+)?$1=" .env | tail -n 1 || true)
+  l="${l#*=}"
+  case "$l" in
+    \"*) l="${l#\"}"; l="${l%%\"*}" ;;
+    \'*) l="${l#\'}"; l="${l%%\'*}" ;;
+    *) l=$(printf '%s' "$l" | sed -E 's/[[:space:]]+#.*$//; s/[[:space:]]+$//') ;;
+  esac
+  printf '%s' "$l"
+}
+[ -f .env ] || { echo "backup: .env não encontrado" >&2; exit 1; }
+POSTGRES_DB=$(envv POSTGRES_DB); POSTGRES_DB=${POSTGRES_DB:-brain}          # mesmos padrões do docker-compose.yml
+POSTGRES_USER=$(envv POSTGRES_USER); POSTGRES_USER=${POSTGRES_USER:-brain}
+FIELD_ENCRYPTION_KEY=$(envv FIELD_ENCRYPTION_KEY)
 mkdir -p backups
 STAMP=$(date +%Y%m%d-%H%M)
 # O dump vai direto do pg_dump para o openssl, sem passar pelo disco em claro: antes, se um passo falhava, o .sql.gz sem

@@ -2,6 +2,7 @@
 Preço de venda = coluna "PRICE CF - USD" (cliente final). Custo = primeira coluna USD do fornecedor, quando houver;
 sem custo, net = CF e markup 0. Saída: catalogo_pricelist.sql (upsert por sku; não apaga nada)."""
 import csv, json, re, sys
+from decimal import ROUND_HALF_UP, Decimal
 from pathlib import Path
 
 BASE = Path(sys.argv[1] if len(sys.argv) > 1 else "../../repos/htc-os/pricelist/tsv-referencia")
@@ -39,6 +40,27 @@ def q(s):
     return "'" + str(s).replace("'", "''") + "'"
 
 
+def _venda(net, mk):
+    """Preço que o banco gera: round(net × (1 + markup/100), 2) em numeric (001_init.sql)."""
+    return (Decimal(str(net)) * (1 + Decimal(str(mk)) / 100)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+
+
+def net_markup(preco, custo):
+    """(net, markup) cuja recomposição no banco dá exatamente o preço CF. Com o markup arredondado a 2 casas a conta podia
+    fechar 1 ou 2 centavos fora (custo 300, CF 1.000 → 999,99): ajusta o net em centavos e, se não fechar, net = CF e markup 0."""
+    if not (custo and 0 < custo < preco and (preco / custo - 1) * 100 < 999):
+        return preco, 0
+    mk = round((preco / custo - 1) * 100, 2)
+    if not mk:
+        return preco, 0
+    alvo, base = Decimal(str(preco)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP), round(preco / (1 + mk / 100), 2)
+    for d in (0, 0.01, -0.01, 0.02, -0.02):
+        net = round(base + d, 2)
+        if _venda(net, mk) == alvo:
+            return net, mk
+    return preco, 0
+
+
 itens, sql = [], ["BEGIN;"]
 for arq, (kind, basis, rotulo) in SHEETS.items():
     linhas = list(csv.reader(open(BASE / arq, encoding="utf-8"), delimiter="\t"))
@@ -58,12 +80,7 @@ for arq, (kind, basis, rotulo) in SHEETS.items():
         if not preco or preco <= 0:
             continue
         custo = num(l[sup + 1]) if sup is not None else None
-        if custo and 0 < custo < preco and (preco / custo - 1) * 100 < 999:
-            net, mk = custo, round((preco / custo - 1) * 100, 4)
-        else:
-            net, mk = preco, 0
-        mk = round(mk, 2)
-        net = round(preco / (1 + mk / 100), 2) if mk else preco  # garante sell_price = CF (centavos)
+        net, mk = net_markup(preco, custo)  # garante sell_price = CF (centavos)
         nome = re.sub(r"\s*\(?\s*Double check.*$", "", re.sub(r"\s+", " ", l[1]), flags=re.I).strip()
         desc = re.sub(r"\s+", " ", " ".join(x for x in (l[2], l[3] if "DURATION" in h1[3].upper() else "") if x)).strip()
         texto = f"{rotulo}. {secao}. {desc}".strip()

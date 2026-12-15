@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import getpass
+import json
 import time
 from datetime import datetime, timezone
 
@@ -35,21 +36,45 @@ async def list_entries(count: int) -> None:
     print(f"\n{len(rows)} entrada(s). Reprocessar: python -m scripts.dlq replay <id>")
 
 
+LOTE = 1000
+
+
+async def _faixa(inicio: str, fim: str, count: int) -> list[tuple[str, dict]]:
+    return [(i, json.loads(f["json"])) for i, f in await bus.client().xrange(bus.DLQ, min=inicio, max=fim, count=count)]
+
+
+async def _um(dlq_id: str, rec: dict) -> bool:
+    audit = {"dlq_id": dlq_id, "stream": rec["source_stream"], "by": getpass.getuser(), "at": time.time(),
+             "attempts": rec.get("attempts"), "reason": rec.get("reason")}
+    ok = await bus.dlq_replay(dlq_id, retry.for_replay(rec, dlq_id), rec["source_stream"], audit)
+    print(f"{dlq_id}: {'republicada em ' + rec['source_stream'] if ok else 'ignorada (já reprocessada)'}")
+    return bool(ok)
+
+
 async def replay(ids: list[str], replay_all: bool) -> int:
-    rows = dict(await bus.dlq_entries(10_000))
-    targets = list(rows) if replay_all else ids
+    """Por id: busca cada entrada direto (antes só enxergava as 10 mil mais antigas e dizia que a entrada não existia).
+    --all: percorre a DLQ inteira em lotes, até a última entrada que existia ao começar (o que morrer durante a rodada fica
+    para a próxima)."""
     done = 0
-    for dlq_id in targets:
-        rec = rows.get(dlq_id)
-        if not rec:
-            print(f"{dlq_id}: não está na DLQ (já reprocessada?)")
-            continue
-        audit = {"dlq_id": dlq_id, "stream": rec["source_stream"], "by": getpass.getuser(), "at": time.time(),
-                 "attempts": rec.get("attempts"), "reason": rec.get("reason")}
-        ok = await bus.dlq_replay(dlq_id, retry.for_replay(rec, dlq_id), rec["source_stream"], audit)
-        print(f"{dlq_id}: {'republicada em ' + rec['source_stream'] if ok else 'ignorada (já reprocessada)'}")
-        done += int(ok)
-    return done
+    if not replay_all:
+        for dlq_id in ids:
+            achou = await _faixa(dlq_id, dlq_id, 1)
+            if not achou:
+                print(f"{dlq_id}: não está na DLQ (já reprocessada?)")
+                continue
+            done += int(await _um(dlq_id, achou[0][1]))
+        return done
+    ultima = await bus.client().xrevrange(bus.DLQ, count=1)
+    if not ultima:
+        return 0
+    fim, cursor = ultima[0][0], "-"
+    while True:
+        lote = await _faixa(cursor, fim, LOTE)
+        for dlq_id, rec in lote:
+            done += int(await _um(dlq_id, rec))
+        if len(lote) < LOTE:
+            return done
+        cursor = "(" + lote[-1][0]
 
 
 def main() -> None:

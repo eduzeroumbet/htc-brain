@@ -35,6 +35,7 @@ Confira o bootstrap: `ssh ubuntu@<public_ip> 'cloud-init status --wait; tail -5 
 ```bash
 ssh ubuntu@<public_ip>
 cd /opt/dubai-ai-agency && bash scripts/init_env.sh   # gera segredos; pergunta Anthropic, Jev, senha do dashboard, WhatsApp da CEO
+#   só na primeira vez: com .env já existente o script para sem alterar nada (refazer do zero: --reiniciar; troca senhas e chave)
 #   DOMAIN=brain.highclass.you · ANTHROPIC_API_KEY · JEV_API_KEY (+JEV_MODEL pinado) · senhas longas (openssl rand -hex 32)
 #   FIELD_ENCRYPTION_KEY (Fernet) · CEO_WHATSAPP · canais (WA/Meta/Telegram) quando tiver · DASHBOARD_PASSWORD
 make up && make migrate && make check && make jev-smoke

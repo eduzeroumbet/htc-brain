@@ -204,8 +204,12 @@ async def wa_webhook(request: Request) -> dict:
 async def _evolution_process(payload: dict) -> None:
     try:
         await whatsapp_phone.handle_webhook(payload)
-    except Exception as exc:  # noqa: BLE001 — já respondemos 200; o erro fica no log
-        log.error("evolution_webhook_failed", error=f"{type(exc).__name__}: {exc}"[:300])
+    except Exception as exc:  # noqa: BLE001 — já respondemos 200 e a Evolution não reentrega: o log é o único rastro
+        data = payload.get("data")
+        itens = data if isinstance(data, list) else (data.get("messages") if isinstance(data, dict) and isinstance(data.get("messages"), list) else [data])
+        ids = [str((i.get("key") or {}).get("id")) for i in itens if isinstance(i, dict) and isinstance(i.get("key"), dict)][:20]
+        log.error("evolution_webhook_failed", evolution_event=str(payload.get("event"))[:60], message_ids=ids, lost=len(ids),
+                  error=f"{type(exc).__name__}: {exc}"[:300])
 
 
 @app.post("/webhooks/evolution")
@@ -354,6 +358,32 @@ async def apply_stripe_event(payload: dict) -> tuple[bool, str | None, float]:
         return True, (str(b["id"]) if b else None), amount
 
 
+def _stripe_reference(payload: dict) -> str:
+    """Referência da baixa na fatura: a chave do pagamento (a mesma na sessão de checkout e na cobrança) ou o id do evento."""
+    return payment_webhook.stripe_credit(payload)[2] or f"evt:{payload['id']}"
+
+
+async def _stripe_redo_effects(payload: dict) -> None:
+    """Reentrega de um evento já registrado: a reserva foi creditada na transação do evento, mas a baixa da fatura roda
+    depois e pode ter falhado (a rota devolveu 500 e a Stripe reenviou). Refaz só o que falta: a baixa é idempotente pela
+    referência do pagamento e só é tentada se as faturas da reserva somam menos do que a reserva já recebeu."""
+    ref, amount, _pay_key, _skip = payment_webhook.stripe_credit(payload)
+    if not ref or amount <= 0:
+        return
+    b = await db.fetchrow(
+        """SELECT b.id, b.paid_usd, (SELECT coalesce(sum(r.paid_usd), 0) FROM receivables r WHERE r.booking_id = b.id) AS baixado
+           FROM bookings b WHERE b.ref = $1""", ref)
+    if not b or float(b["baixado"] or 0) >= float(b["paid_usd"] or 0) - 0.01:
+        return
+    from brain.core import bus, registry
+    # no máximo o que falta baixar: numa entrega simultânea do mesmo evento a primeira pode ter baixado parte entre as leituras
+    amount = min(amount, round(float(b["paid_usd"] or 0) - float(b["baixado"] or 0), 2))
+    done = await registry.get("finance").on_payment_event(str(b["id"]), amount, "charge", _stripe_reference(payload))  # type: ignore[attr-defined]
+    if done:
+        log.warning("payment_webhook_effects_redone", provider="stripe", event_id=payload["id"], amount=done)
+        await bus.publish(bus.TASKS, {"agent": "booking_payments", "task": "confirm_pending"})
+
+
 @app.post("/webhooks/stripe")
 async def stripe_webhook(request: Request) -> dict:
     """Confirma pagamento → atualiza reserva e avisa o consultor. Só processa depois de verificar a assinatura
@@ -369,9 +399,10 @@ async def stripe_webhook(request: Request) -> dict:
     fresh, booking_id, amount = await apply_stripe_event(payload)
     if not fresh:
         log.info("payment_webhook_duplicate", provider="stripe", event_id=payload["id"])
+        await _stripe_redo_effects(payload)
         return {"ok": True, "duplicate": True}
     if booking_id:
         from brain.core import bus, registry
-        await registry.get("finance").on_payment_event(booking_id, amount, "charge")  # type: ignore[attr-defined]  # baixa a fatura (A/R)
+        await registry.get("finance").on_payment_event(booking_id, amount, "charge", _stripe_reference(payload))  # type: ignore[attr-defined]  # baixa a fatura (A/R)
         await bus.publish(bus.TASKS, {"agent": "booking_payments", "task": "confirm_pending"})
     return {"ok": True}

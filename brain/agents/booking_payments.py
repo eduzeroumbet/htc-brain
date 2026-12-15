@@ -4,9 +4,13 @@ from __future__ import annotations
 
 from typing import Any
 
+import structlog
+
 from brain.core import db
 from brain.core.agent_base import BaseAgent
 from brain.tools import crm, handoff, names, ops, payments, resolution
+
+log = structlog.get_logger(__name__)
 
 
 class BookingPaymentsAgent(BaseAgent):
@@ -52,20 +56,40 @@ class BookingPaymentsAgent(BaseAgent):
             "Resolução de problemas (a cada 15 min). open_issues(): por severidade. Para cada problema: (1) decida o caminho — reemitir no portal, trocar horário/atração "
             "equivalente do catálogo, acionar fornecedor, reembolsar dentro da política (request_refund), ou presença física (assign_issue_to_staff com local, hora e briefing "
             "de 3 linhas); (2) o cliente NUNCA fica sem resposta: escreva a mensagem no idioma dele explicando o que está sendo feito e quando terá retorno — devolva no JSON final; "
-            "(3) update_issue com status e resolução; resolvido → client_informed=true. Critical → escalate_to_human(trigger_id='travel_emergency') além da resolução. "
-            "Responda com a tabela problema | ação | prazo e, no fim, MENSAGENS: [{lead_id, channel, channel_user_id, text}].",
+            "(3) update_issue com status e resolução (NÃO marque client_informed: o sistema marca quando a mensagem sai). Critical → escalate_to_human(trigger_id='travel_emergency') além da resolução. "
+            "Responda com a tabela problema | ação | prazo e, no fim, MENSAGENS: [{issue_id, lead_id, text}] em JSON válido.",
             trigger="cron")
         # mensagens ao cliente saem pelo stream outbound
         import json, re
         from brain.core import bus
         m = re.search(r"MENSAGENS:\s*(\[.*\])", result.text, re.S)
+        msgs: Any = []
         if m:
             try:
-                for msg in json.loads(m.group(1)):
-                    if await bus.rate_limit(f"issue_msg:{msg.get('lead_id')}", limit=4, window_s=6 * 3600):
-                        await bus.publish(bus.OUTBOUND, {**msg, "author": "ai:operations"})
-            except json.JSONDecodeError:
-                pass
+                msgs = json.loads(m.group(1))
+            except json.JSONDecodeError as exc:
+                log.error("issue_messages_invalid_json", error=str(exc)[:200])
+        for msg in (msgs if isinstance(msgs, list) else []):
+            if not isinstance(msg, dict):
+                continue
+            # do JSON do modelo só valem lead_id, issue_id e text; canal e destinatário vêm do banco
+            text = str(msg.get("text") or "").strip()
+            dest = await db.lead_destino(msg.get("lead_id"))
+            if not dest or not text:
+                log.error("issue_message_dropped", lead=str(msg.get("lead_id"))[:8], reason="lead_desconhecido" if text else "sem_texto")
+                continue
+            lead_id = str(dest["id"])
+            if not await bus.rate_limit(f"issue_msg:{lead_id}", limit=4, window_s=6 * 3600):
+                log.error("issue_message_dropped", lead=lead_id[:8], reason="limite_de_mensagens")
+                continue
+            await bus.publish(bus.OUTBOUND, {"lead_id": lead_id, "channel": dest["channel"], "channel_user_id": dest["channel_user_id"],
+                                             "text": text, "author": "ai:operations"})
+            if msg.get("issue_id"):   # só depois de a mensagem entrar na fila de envio, e só no problema deste lead
+                try:
+                    await db.execute("UPDATE issues SET client_informed = true WHERE id::text = $1 AND lead_id::text = $2",
+                                     str(msg["issue_id"]), lead_id)
+                except Exception as exc:  # noqa: BLE001 — a mensagem já saiu
+                    log.error("issue_client_informed_failed", lead=lead_id[:8], error=f"{type(exc).__name__}: {exc}"[:200])
         return result.text
 
     async def handle_huda_handoff(self, lead_id: str, text: str = "", note: str = "") -> str:
