@@ -81,3 +81,34 @@ def verify(raw_body: bytes, header: str | None, secret: str, tolerance_s: int = 
     if not isinstance(event, dict) or not isinstance(event.get("id"), str) or not event["id"]:
         raise SignatureError(400, "event_id_missing")
     return event
+
+
+# ───────────────────────── O que um evento da Stripe credita na reserva ─────────────────────────
+STRIPE_PAID_EVENTS = ("checkout.session.completed", "checkout.session.async_payment_succeeded", "payment_link.completed", "charge.succeeded")
+
+
+def stripe_credit(payload: dict) -> tuple[str | None, float, str | None, str | None]:
+    """(booking_ref, valor em USD, chave do pagamento, motivo de não creditar). Só credita evento de pagamento LIQUIDADO e em
+    dólar; a chave do pagamento (payment_intent) é a mesma na sessão de checkout e na cobrança, para o mesmo pagamento não
+    entrar duas vezes quando chegam os dois eventos.
+    - sessão de checkout com payment_status diferente de "paid" (boleto, transferência: liquidação assíncrona) não credita;
+      o crédito vem no checkout.session.async_payment_succeeded;
+    - cobrança em outra moeda não vira dólar dividindo por 100: fica para conferência humana (os links da casa são em USD)."""
+    obj = (payload.get("data") or {}).get("object") or {}
+    tipo = payload.get("type")
+    if tipo not in STRIPE_PAID_EVENTS:
+        return None, 0.0, None, None
+    ref = (obj.get("metadata") or {}).get("booking_ref")
+    amount = float(obj.get("amount_total") or obj.get("amount") or 0) / 100
+    if not ref:
+        return None, amount, None, None
+    if str(tipo).startswith("checkout.session.") and obj.get("payment_status") not in ("paid", "no_payment_required"):
+        return None, amount, None, f"sessao_nao_paga:{obj.get('payment_status')}"
+    if tipo == "charge.succeeded" and obj.get("paid") is False:
+        return None, amount, None, "cobranca_nao_paga"
+    moeda = str(obj.get("currency") or "usd").lower()
+    if moeda != "usd":
+        return None, amount, None, f"moeda:{moeda}"
+    pi = obj.get("payment_intent")
+    pi = pi.get("id") if isinstance(pi, dict) else pi
+    return ref, amount, (f"pi:{pi}" if pi else None), None

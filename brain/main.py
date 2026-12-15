@@ -323,14 +323,15 @@ async def dubai_now() -> Response:
 
 
 # ───────────────────────── Pagamentos (webhooks dos gateways) ─────────────────────────
-PAID_EVENTS = ("checkout.session.completed", "payment_link.completed", "charge.succeeded")
+PAID_EVENTS = payment_webhook.STRIPE_PAID_EVENTS
 
 
 async def apply_stripe_event(payload: dict) -> tuple[bool, str | None, float]:
-    """Registra o evento e aplica o efeito na MESMA transação: (novo?, booking_id, valor). Reentrega → (False, …)."""
-    obj = (payload.get("data") or {}).get("object") or {}
-    ref = (obj.get("metadata") or {}).get("booking_ref") if payload.get("type") in PAID_EVENTS else None
-    amount = float(obj.get("amount_total") or obj.get("amount") or 0) / 100
+    """Registra o evento e aplica o efeito na MESMA transação: (novo?, booking_id, valor). Reentrega → (False, …).
+    O que credita e por quê está em payment_webhook.stripe_credit (só pagamento liquidado, em USD, uma vez por pagamento)."""
+    ref, amount, pay_key, skip = payment_webhook.stripe_credit(payload)
+    if skip:
+        log.warning("payment_webhook_not_credited", provider="stripe", event_id=payload.get("id"), reason=skip, amount=amount)
     p = await db.pool()
     async with p.acquire() as con, con.transaction():
         fresh = await con.fetchval(
@@ -339,6 +340,12 @@ async def apply_stripe_event(payload: dict) -> tuple[bool, str | None, float]:
         if not fresh:
             return False, None, amount
         if not ref:
+            return True, None, amount
+        # o mesmo pagamento chega como sessão de checkout e como cobrança (eventos diferentes): credita uma vez só
+        if pay_key and not await con.fetchval(
+                """INSERT INTO payment_webhook_events (provider, event_id, event_type) VALUES ('stripe', $1, 'payment')
+                   ON CONFLICT DO NOTHING RETURNING event_id""", pay_key):
+            log.info("payment_webhook_same_payment", provider="stripe", event_id=payload["id"], payment=pay_key)
             return True, None, amount
         b = await con.fetchrow(
             """UPDATE bookings SET paid_usd = paid_usd + $2,

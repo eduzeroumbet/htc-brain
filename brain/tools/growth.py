@@ -75,7 +75,10 @@ async def propose_experiment(args: dict[str, Any]) -> dict[str, Any]:
     promise = round(ans.score("promise"), 3) if ans else None
     if ans and ans.noul("well_formed") < 0.5:
         return err("hipótese mal formada: precisa de métrica, alvo, prazo e regra de kill explícitos")
-    autonomous = (float(args["budget_usd"]) <= bd["available_usd"] and len(bd["running"]) < int(bd["max_concurrent"]) and not args.get("requires_new_account") and bd["market_monthly_budget_usd"] > 0)
+    # o que o experimento pode gastar de fato: o maior entre o orçamento declarado e diária × dias (a campanha é criada com a
+    # diária; USD 100 de orçamento com USD 500 por dia em 10 dias era aprovado sozinho olhando só os USD 100)
+    gasto_max = max(float(args["budget_usd"]), float(args.get("daily_budget_usd") or 0) * int(args.get("duration_days") or cfg["default_duration_days"]))
+    autonomous = (gasto_max <= bd["available_usd"] and len(bd["running"]) < int(bd["max_concurrent"]) and not args.get("requires_new_account") and bd["market_monthly_budget_usd"] > 0)
     status = "approved" if autonomous else "proposed"
     row = await db.fetchrow(
         """INSERT INTO experiments (market_code, name, hypothesis, kind, channel, budget_usd, daily_budget_usd, duration_days, success_metric, success_target, kill_rule, status, jev_promise)

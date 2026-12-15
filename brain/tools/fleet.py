@@ -59,11 +59,22 @@ async def choose_vehicle(args: dict[str, Any]) -> dict[str, Any]:
 @tool("create_assignment", "Cria um serviço de campo. kind: transfer_in|transfer_out|tour|meet_greet|errand|abaya. Datas YYYY-MM-DD, horas HH:MM.", {"booking_id": str, "lead_id": str, "service_date": str, "start_time": str, "end_time": str, "kind": str, "pickup": str, "dropoff": str, "pax": int, "bags": int, "vehicle_id": str, "driver_id": str, "guide_id": str, "client_name": str, "vip": bool, "briefing": str})
 async def create_assignment(args: dict[str, Any]) -> dict[str, Any]:
     if args.get("driver_id"):
-        hours = await db.fetchrow("SELECT coalesce(sum(extract(epoch from (end_time - start_time))/3600),0) AS h FROM field_assignments WHERE driver_id = $1 AND service_date = $2::text::date AND status <> 'cancelled'",
+        # serviço que atravessa a meia-noite (22:00–02:00) conta 4 h, não -20 h
+        hours = await db.fetchrow("""SELECT coalesce(sum(extract(epoch from (end_time - start_time + CASE WHEN end_time < start_time THEN interval '24 hours' ELSE interval '0' END))/3600),0) AS h
+                                     FROM field_assignments WHERE driver_id = $1 AND service_date = $2::text::date AND status <> 'cancelled'""",
                                   args["driver_id"], args["service_date"])
         drv = await db.fetchrow("SELECT max_hours_per_day FROM drivers WHERE id = $1", args["driver_id"])
-        if drv and float(hours["h"] or 0) >= float(drv["max_hours_per_day"]):  # type: ignore[index]
-            return err(f"motorista {args['driver_id']} já atinge {drv['max_hours_per_day']} h em {args['service_date']}")
+        # o limite vale com o serviço novo somado: 7 h já escaladas + 4 h novas passavam com limite de 8 h
+        novo = 0.0
+        try:
+            if args.get("end_time"):
+                (h1, m1), (h2, m2) = (map(int, str(args["start_time"])[:5].split(":")), map(int, str(args["end_time"])[:5].split(":")))
+                novo = ((h2 * 60 + m2) - (h1 * 60 + m1)) % 1440 / 60
+        except ValueError:
+            novo = 0.0
+        ja = float(hours["h"] or 0)  # type: ignore[index]
+        if drv and (ja >= float(drv["max_hours_per_day"]) or ja + novo > float(drv["max_hours_per_day"]) + 1e-9):
+            return err(f"motorista {args['driver_id']} passaria de {drv['max_hours_per_day']} h em {args['service_date']} ({ja:.1f} h já escaladas + {novo:.1f} h deste serviço)")
     row = await db.fetchrow(
         """INSERT INTO field_assignments (booking_id, lead_id, service_date, start_time, end_time, kind, pickup, dropoff, pax, bags, vehicle_id, driver_id, guide_id, client_name, vip, briefing)
            VALUES ($1,$2,$3::text::date,$4::text::time,$5::text::time,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16) RETURNING id""",

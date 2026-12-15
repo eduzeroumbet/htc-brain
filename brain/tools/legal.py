@@ -65,6 +65,9 @@ async def fulfil_data_request(args: dict[str, Any]) -> dict[str, Any]:
     r = await db.fetchrow("SELECT * FROM data_requests WHERE id = $1", args["request_id"])
     if not r:
         return err("pedido não encontrado")
+    # pedido já fechado não roda de novo (a exclusão é destrutiva)
+    if r["status"] in ("completed", "refused"):
+        return err(f"pedido já está '{r['status']}'")
     out: dict[str, Any] = {"kind": r["kind"]}
     lid = r["lead_id"]
     if r["kind"] == "access" and lid:
@@ -72,7 +75,12 @@ async def fulfil_data_request(args: dict[str, Any]) -> dict[str, Any]:
                          "messages": await db.fetch("SELECT m.direction, m.body, m.created_at FROM messages m JOIN conversations c ON c.id = m.conversation_id WHERE c.lead_id = $1 ORDER BY m.created_at", lid),
                          "bookings": await db.fetch("SELECT ref, travel_start, travel_end, total_usd, status FROM bookings WHERE lead_id = $1", lid)}
     elif r["kind"] in ("erasure", "consent_withdrawal") and lid:
-        await db.execute("UPDATE leads SET display_name = 'apagado', phone = NULL, email = NULL, notes = NULL, consent_marketing = false, consent_whatsapp = false WHERE id = $1", lid)
+        await db.execute("UPDATE leads SET display_name = 'apagado', phone = NULL, email = NULL, notes = NULL, consent_marketing = false, opt_in_whatsapp = false WHERE id = $1", lid)
+        # a coluna é opt_in_whatsapp (consent_whatsapp não existe: o UPDATE falhava e nenhum pedido de exclusão era cumprido);
+        # a fonte do consentimento vigente é o consent_log, então a revogação é registrada lá também
+        canal = (await db.fetchrow("SELECT channel FROM leads WHERE id = $1", lid) or {}).get("channel") or "whatsapp"
+        from brain.core import consent
+        await consent.revogar_marketing(str(lid), canal, texto=f"pedido do titular ({r['kind']})", origem="dsar")
         if r["kind"] == "erasure":
             await db.execute("UPDATE messages SET body = '[apagado a pedido do titular]' WHERE conversation_id IN (SELECT id FROM conversations WHERE lead_id = $1)", lid)
             await db.execute("UPDATE bookings SET pax = NULL WHERE lead_id = $1", lid)
@@ -82,6 +90,10 @@ async def fulfil_data_request(args: dict[str, Any]) -> dict[str, Any]:
         for k, v in allowed.items():
             await db.execute(f"UPDATE leads SET {k} = $2 WHERE id = $1", lid, v)
         out["updated"] = list(allowed)
+    # nada foi executado (portabilidade, oposição, pedido sem lead, retificação sem campo válido): só fecha com a nota de quem
+    # tratou à mão; antes o pedido saía como concluído sem nenhuma ação
+    if len(out) == 1 and not str(args.get("note") or "").strip():
+        return err("nenhuma ação automática para este pedido: trate manualmente e feche informando 'note' com o que foi feito")
     await db.execute("UPDATE data_requests SET status = 'completed', actions = $2, completed_at = now() WHERE id = $1", r["id"], args.get("note") or str(out.keys()))
     return ok(out)
 
@@ -100,7 +112,12 @@ async def sanctions_screen(args: dict[str, Any]) -> dict[str, Any]:
             async with httpx.AsyncClient(timeout=15) as c:
                 r = await c.post("https://api.opensanctions.org/match/sanctions", headers={"Authorization": f"ApiKey {key}"},
                                  json={"queries": {"q": {"schema": "LegalEntity", "properties": {"name": [args["name"]], "country": [args.get("country")] if args.get("country") else []}}}})
-            data = r.json().get("responses", {}).get("q", {}).get("results", [])
+            # 401/403/429/500 ou corpo sem "responses" é falha da consulta, não nome limpo: antes virava lista vazia e "clear"
+            r.raise_for_status()
+            resp = (r.json().get("responses") or {}).get("q")
+            if not isinstance(resp, dict) or not isinstance(resp.get("results"), list):
+                raise ValueError("resposta do OpenSanctions sem resultados (formato inesperado)")
+            data = resp["results"]
             top = max((x.get("score", 0) for x in data), default=0)
             result = "match" if top >= 0.9 else "possible_match" if top >= 0.6 else "clear"
             detail = {"top_score": top, "hits": [{"name": x.get("caption"), "score": x.get("score"), "datasets": x.get("datasets")} for x in data[:3]]}

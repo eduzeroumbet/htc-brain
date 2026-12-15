@@ -48,7 +48,9 @@ write_files:
   - path: /etc/cron.d/brain-backup
     content: |
       # 04:00 Dubai: dump criptografado do banco → ./backups e S3 (scripts/backup.sh lê o .env)
-      0 4 * * * ubuntu cd /opt/dubai-ai-agency && [ -f .env ] && ./scripts/backup.sh >> /var/log/brain-backup.log 2>&1 && aws s3 sync backups/ s3://${backup_bucket}/dumps/ --region ${aws_region} --storage-class STANDARD_IA >> /var/log/brain-backup.log 2>&1
+      # o log fica na pasta do projeto: o usuário ubuntu não cria arquivo em /var/log, e com o redirecionamento falhando o
+      # backup nem começava
+      0 4 * * * ubuntu cd /opt/dubai-ai-agency && [ -f .env ] && ./scripts/backup.sh >> /opt/dubai-ai-agency/backup.log 2>&1 && aws s3 sync backups/ s3://${backup_bucket}/dumps/ --region ${aws_region} --storage-class STANDARD_IA >> /var/log/brain-backup.log 2>&1
   - path: /usr/local/bin/brain-bootstrap.sh
     permissions: "0755"
     content: |

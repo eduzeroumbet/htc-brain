@@ -75,11 +75,47 @@ async def upsert_knowledge(args: dict[str, Any]) -> dict[str, Any]:
     return ok({"stored": True})
 
 
+def _public_url(url: str) -> str | None:
+    """Motivo da recusa, ou None se a URL é http(s) e o host resolve só para endereço público. A URL vem do modelo (que lê
+    texto de cliente): sem isto, a ferramenta alcançava o metadata da AWS (169.254.169.254), o Redis e o painel interno."""
+    import ipaddress
+    import socket
+    from urllib.parse import urlsplit
+    try:
+        u = urlsplit(url)
+    except ValueError:
+        return "URL inválida"
+    if u.scheme not in ("http", "https") or not u.hostname:
+        return "só http(s) com host"
+    try:
+        infos = socket.getaddrinfo(u.hostname, u.port or (443 if u.scheme == "https" else 80), proto=socket.IPPROTO_TCP)
+    except OSError:
+        return "host não resolve"
+    for info in infos:
+        ip = ipaddress.ip_address(info[4][0].split("%")[0])
+        if getattr(ip, "ipv4_mapped", None):
+            ip = ip.ipv4_mapped
+        if not ip.is_global:
+            return "host fora da internet pública"
+    return None
+
+
 @tool("fetch_url", "Baixa o texto de uma página pública (DET, WAM, advisories, companhias aéreas). Máx. 20k caracteres.", {"url": str})
 async def fetch_url(args: dict[str, Any]) -> dict[str, Any]:
     try:
-        async with httpx.AsyncClient(timeout=25, follow_redirects=True, headers={"User-Agent": "brain/0.1 (+agency)"}) as c:
-            r = await c.get(args["url"])
+        url = str(args["url"])
+        async with httpx.AsyncClient(timeout=25, follow_redirects=False, headers={"User-Agent": "brain/0.1 (+agency)"}) as c:
+            for _ in range(6):   # redirecionamentos seguidos à mão: cada destino passa pela mesma checagem
+                motivo = _public_url(url)
+                if motivo:
+                    return err(f"URL recusada: {motivo}")
+                r = await c.get(url)
+                if r.is_redirect and r.headers.get("location"):
+                    url = str(r.url.join(r.headers["location"]))
+                    continue
+                break
+            else:
+                return err("redirecionamentos demais")
             r.raise_for_status()
     except Exception as exc:  # noqa: BLE001
         return err(f"falha ao buscar: {exc}")

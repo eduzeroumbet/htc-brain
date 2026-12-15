@@ -111,8 +111,10 @@ async def decide(decision_id: str, body: Decide) -> dict[str, Any]:
     if not d:
         raise HTTPException(404)
     status = "approved" if body.approve else "rejected"
-    await db.execute("UPDATE decisions SET status = $2, decided_by = 'ceo', decided_at = now(), becomes_rule = $3 WHERE id = $1",
-                     decision_id, status, body.becomes_rule)
+    # a condição "pendente" vale na gravação: dois cliques ao mesmo tempo (aprovar e rejeitar) não aplicam os dois efeitos
+    if not await db.fetchrow("UPDATE decisions SET status = $2, decided_by = 'ceo', decided_at = now(), becomes_rule = $3 WHERE id = $1 AND status = 'pending' RETURNING id",
+                             decision_id, status, body.becomes_rule):
+        raise HTTPException(409, "decisão já tomada")
     if body.becomes_rule and body.note:
         await db.execute("INSERT INTO rules (scope, rule, origin_decision_id) VALUES ($1,$2,$3)", body.rule_scope or d["kind"], body.note, decision_id)
     # efeitos colaterais
