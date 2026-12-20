@@ -111,6 +111,21 @@ class BaseAgent:
             self._langfuse = None
             return None
 
+    def _lf_start(self, metadata: dict[str, Any], input_text: str | None) -> Any:
+        """Abre o rastreio: SDK v3+/v5 → start_observation (span); SDK v2 (só tem trace) → caminho antigo."""
+        lf = self._langfuse
+        if not hasattr(lf, "start_observation") and hasattr(lf, "trace"):
+            return lf.trace(name=self.name, metadata=metadata)
+        return lf.start_observation(name=self.name, as_type="span", metadata=metadata,
+                                    input=input_text[:2000] if input_text else None)
+
+    @staticmethod
+    def _lf_finish(obs: Any, lf: Any, output: str, metadata: dict[str, Any]) -> None:
+        obs.update(output=output, metadata=metadata)
+        if hasattr(obs, "end"):   # v3+/v5 exige encerrar a observação; o trace do v2 não tem end()
+            obs.end()
+        lf.flush()
+
     # ───────── pontos de extensão ─────────
     def tools(self) -> dict[str, Any]:
         """Servidores MCP internos {nome: server} (ver brain/tools). Sobrescrever por agente."""
@@ -209,7 +224,7 @@ class BaseAgent:
             return AgentResult(text="", status="budget_exceeded", error=str(exc))
 
         system = self.system_prompt(market_code, **(prompt_ctx or {}))
-        trace = await self._lf(lambda: self._langfuse.trace(name=self.name, metadata={"market": market_code, "trigger": trigger, "model": model}))
+        trace = await self._lf(self._lf_start, {"market": market_code, "trigger": trigger, "model": model}, prompt)
 
         log.info("agent_start", agent=self.name, trigger=trigger, market=market_code, model=model, sdk=SDK_AVAILABLE)
         try:
@@ -240,11 +255,11 @@ class BaseAgent:
             agent=self.name, department=self.department, delegated_by=delegated_by, market_code=market_code, trigger=trigger, model=model,
             input_summary=prompt[:500], output_summary=(result.text or "")[:500], status=result.status,
             tokens_in=result.tokens_in, tokens_out=result.tokens_out, cost_usd=result.cost_usd,
-            duration_ms=duration_ms, langfuse_trace_id=getattr(trace, "id", None), error=result.error,
+            duration_ms=duration_ms, langfuse_trace_id=getattr(trace, "trace_id", None) or getattr(trace, "id", None), error=result.error,
         )
         if trace and self._langfuse:
-            lf = self._langfuse
-            await self._lf(lambda: (trace.update(output=result.text[:2000], metadata={"cost_usd": result.cost_usd, "tools": result.tool_calls}), lf.flush()))
+            await self._lf(self._lf_finish, trace, self._langfuse, result.text[:2000],
+                           {"cost_usd": result.cost_usd, "tools": result.tool_calls})
         return result
 
     async def _run_sdk(self, prompt: str, system: str, model: str, resume_session: str | None,
