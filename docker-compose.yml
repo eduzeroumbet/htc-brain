@@ -80,8 +80,8 @@ services:
   embeddings:
     <<: *common
     image: ghcr.io/huggingface/text-embeddings-inference:cpu-1.8
-    # lote pequeno: com o padrão (16384 tokens) o aquecimento passa de 6 GB e o kernel mata o processo (medido em 20/12/2026)
-    command: ["--model-id", "BAAI/bge-m3", "--max-batch-tokens", "2048", "--max-client-batch-size", "16"]
+    # lote pequeno e corte automático em 2048 tokens (trechos da base são curtos): com o padrão (16384 tokens) o aquecimento passa de 6 GB e o kernel mata o processo (medido em 20/12/2026)
+    command: ["--model-id", "BAAI/bge-m3", "--max-batch-tokens", "2048", "--max-client-batch-size", "16", "--auto-truncate"]
     volumes:
       - embeddings_cache:/data
     expose: ["80"]
