@@ -1,6 +1,7 @@
 """Base de conhecimento (RAG em pgvector) + leitura da web para o Market Intel."""
 from __future__ import annotations
 
+import os
 from typing import Any
 
 import httpx
@@ -10,48 +11,104 @@ from brain.settings import get_settings
 from brain.tools import create_sdk_mcp_server, err, ok, tool
 
 SERVER = "knowledge"
-EMBED_MODEL = "voyage-3"   # 1024 dims; troque e ajuste vector(1024) na migração se usar outro
+# Os dois têm 1024 dimensões (coluna vector(1024)). Vetores de modelos diferentes nunca são comparados: cada trecho guarda
+# embedding_model (migração 018) e a busca só olha os do modelo atual; `make reembed-knowledge` recalcula o resto.
+EMBED_MODELS = {"local": "BAAI/bge-m3", "voyage": "voyage-3"}
+LOCAL_TIMEOUT_S = 15        # uma consulta; serviço fora ou baixando o modelo → cai na busca por palavras sem segurar o cliente
+BATCH_TIMEOUT_S = 120       # lote do reindex (16 trechos na CPU)
+_transport: httpx.AsyncBaseTransport | None = None   # testes trocam por httpx.MockTransport (sem rede)
+
+
+def embed_provider() -> str:
+    """EMBED_PROVIDER: "voyage" usa a Voyage AI (VOYAGE_API_KEY); qualquer outro valor (padrão) usa o BGE-M3 local (TEI)."""
+    return "voyage" if os.getenv("EMBED_PROVIDER", "local").strip().lower() == "voyage" else "local"
+
+
+def embed_model() -> str:
+    """Nome do modelo do provedor atual — gravado em knowledge_chunks.embedding_model e usado no filtro da busca."""
+    return EMBED_MODELS[embed_provider()]
+
+
+async def embed_many(texts: list[str], timeout: float = BATCH_TIMEOUT_S) -> list[list[float]]:
+    """Embeddings em lote pelo provedor atual, na ordem de `texts`. Levanta exceção se o serviço falhar."""
+    if not texts:
+        return []
+    if embed_provider() == "voyage":
+        key = os.getenv("VOYAGE_API_KEY")
+        if not key:
+            raise RuntimeError("VOYAGE_API_KEY ausente")
+        async with httpx.AsyncClient(timeout=timeout, transport=_transport) as c:
+            r = await c.post("https://api.voyageai.com/v1/embeddings", headers={"Authorization": f"Bearer {key}"},
+                             json={"input": [t[:8000] for t in texts], "model": EMBED_MODELS["voyage"]})
+            r.raise_for_status()
+            vecs = [d["embedding"] for d in sorted(r.json()["data"], key=lambda d: d.get("index", 0))]
+    else:
+        url = os.getenv("EMBED_URL", "http://embeddings:80").rstrip("/")
+        async with httpx.AsyncClient(timeout=timeout, transport=_transport) as c:
+            r = await c.post(f"{url}/embed", json={"inputs": list(texts), "normalize": True, "truncate": True})
+            r.raise_for_status()
+            vecs = r.json()
+    if not isinstance(vecs, list) or len(vecs) != len(texts):
+        raise RuntimeError(f"resposta de embedding inesperada ({embed_provider()})")
+    return vecs
 
 
 async def embed(text: str) -> list[float]:
-    """Embedding via Voyage AI (parceira Anthropic). Requer VOYAGE_API_KEY no ambiente; sem chave, usa busca textual."""
-    import os
-    key = os.getenv("VOYAGE_API_KEY")
-    if not key:
-        raise RuntimeError("VOYAGE_API_KEY ausente")
-    async with httpx.AsyncClient(timeout=20) as c:
-        r = await c.post("https://api.voyageai.com/v1/embeddings", headers={"Authorization": f"Bearer {key}"},
-                         json={"input": [text[:8000]], "model": EMBED_MODEL})
-        r.raise_for_status()
-        return r.json()["data"][0]["embedding"]
+    """Embedding de um texto pelo provedor atual (timeout curto). Sem serviço/chave levanta exceção → busca textual."""
+    return (await embed_many([text], timeout=LOCAL_TIMEOUT_S))[0]
 
 
-@tool("search_knowledge", "Busca na base de conhecimento (segurança 2026, vistos, regras para visitantes, hotéis, respostas a objeções). Filtre por market_code e/ou topic. Sempre cite source_url ao responder ao cliente.", {"query": str, "market_code": str, "topic": str, "limit": int})
-async def search_knowledge(args: dict[str, Any]) -> dict[str, Any]:
-    limit = int(args.get("limit") or 6)
+_STOP = {"para", "com", "que", "uma", "das", "dos", "the", "and", "for", "what", "quais", "qual", "como", "onde", "fazer", "podemos", "tem", "sobre", "there", "about"}
+_COLS = "id, market_code, topic, source_url, source_date, language, content"
+
+
+def _filters(args: dict[str, Any]) -> tuple[list[str], list[Any]]:
     params: list[Any] = []
     conds = ["(valid_until IS NULL OR valid_until >= current_date)"]
     if args.get("market_code"):
         params.append(args["market_code"]); conds.append(f"(market_code IS NULL OR market_code = ${len(params)})")
     if args.get("topic"):
         params.append(args["topic"]); conds.append(f"topic = ${len(params)}")
-    try:
-        vec = await embed(args["query"])
-        params.append(str(vec)); order = f"embedding <=> ${len(params)}::vector"
-    except Exception:  # noqa: BLE001 — sem embeddings, busca textual por palavras-chave (qualquer uma; ordena por quantas batem)
-        import re as _re
-        stop = {"para", "com", "que", "uma", "das", "dos", "the", "and", "for", "what", "quais", "qual", "como", "onde", "fazer", "podemos", "tem", "sobre", "there", "about"}
-        words = [w for w in _re.findall(r"[\wÀ-ÿ]{4,}", args["query"].lower()) if w not in stop][:8] or [args["query"][:40]]
-        score_terms = []
-        for w in words:
-            params.append(f"%{w}%"); score_terms.append(f"(content ILIKE ${len(params)})::int")
-        conds.append("(" + " OR ".join(t[:-6] for t in score_terms) + ")")
-        order = "(" + " + ".join(score_terms) + ") DESC, source_date DESC NULLS LAST"
+    return conds, params
+
+
+async def _vector_search(args: dict[str, Any], limit: int) -> list[dict]:
+    """Só trechos com embedding do modelo atual. Levanta exceção se o embed (ou o banco sem a migração 018) falhar."""
+    vec = await embed(args["query"])
+    conds, params = _filters(args)
+    params.append(embed_model()); conds += ["embedding IS NOT NULL", f"embedding_model = ${len(params)}"]
+    params.append(str(vec)); order = f"embedding <=> ${len(params)}::vector"
     params.append(limit)
-    rows = await db.fetch(
-        f"SELECT id, market_code, topic, source_url, source_date, language, content FROM knowledge_chunks WHERE {' AND '.join(conds)} ORDER BY {order} LIMIT ${len(params)}",
-        *params,
-    )
+    return await db.fetch(
+        f"SELECT {_COLS} FROM knowledge_chunks WHERE {' AND '.join(conds)} ORDER BY {order} LIMIT ${len(params)}", *params)
+
+
+async def _keyword_search(args: dict[str, Any], limit: int, exclude_ids: list[int]) -> list[dict]:
+    """Busca textual por palavras-chave (qualquer uma; ordena por quantas batem)."""
+    import re as _re
+    conds, params = _filters(args)
+    words = [w for w in _re.findall(r"[\wÀ-ÿ]{4,}", args["query"].lower()) if w not in _STOP][:8] or [args["query"][:40]]
+    score_terms = []
+    for w in words:
+        params.append(f"%{w}%"); score_terms.append(f"(content ILIKE ${len(params)})::int")
+    conds.append("(" + " OR ".join(t[:-6] for t in score_terms) + ")")
+    if exclude_ids:
+        params.append(exclude_ids); conds.append(f"id <> ALL(${len(params)}::bigint[])")
+    order = "(" + " + ".join(score_terms) + ") DESC, source_date DESC NULLS LAST"
+    params.append(limit)
+    return await db.fetch(
+        f"SELECT {_COLS} FROM knowledge_chunks WHERE {' AND '.join(conds)} ORDER BY {order} LIMIT ${len(params)}", *params)
+
+
+@tool("search_knowledge", "Busca na base de conhecimento (segurança 2026, vistos, regras para visitantes, hotéis, respostas a objeções). Filtre por market_code e/ou topic. Sempre cite source_url ao responder ao cliente.", {"query": str, "market_code": str, "topic": str, "limit": int})
+async def search_knowledge(args: dict[str, Any]) -> dict[str, Any]:
+    limit = int(args.get("limit") or 6)
+    try:
+        rows = list(await _vector_search(args, limit))
+    except Exception:  # noqa: BLE001 — serviço de embeddings fora (ou sem migração 018): só a busca por palavras
+        rows = []
+    if len(rows) < limit:   # híbrida: completa com palavras-chave sem repetir trecho
+        rows += await _keyword_search(args, limit - len(rows), [r["id"] for r in rows])
     return ok(rows)
 
 
@@ -59,18 +116,18 @@ async def search_knowledge(args: dict[str, Any]) -> dict[str, Any]:
 async def upsert_knowledge(args: dict[str, Any]) -> dict[str, Any]:
     if len(args.get("content", "")) < 40:
         return err("conteúdo curto demais")
-    vec = None
+    vec = model = None
     try:
-        vec = str(await embed(args["content"]))
+        vec, model = str(await embed(args["content"])), embed_model()
     except Exception:  # noqa: BLE001
         pass
     await db.execute("DELETE FROM knowledge_chunks WHERE topic = $1 AND coalesce(market_code,'') = coalesce($2,'') AND coalesce(source_url,'') = coalesce($3,'')",
                      args["topic"], args.get("market_code"), args.get("source_url"))
     await db.execute(
-        """INSERT INTO knowledge_chunks (market_code, topic, source_url, source_date, language, content, embedding, valid_until)
-           VALUES ($1,$2,$3,$4::date,$5,$6,$7::vector, CASE WHEN $8::int IS NULL THEN NULL ELSE current_date + $8::int END)""",
+        """INSERT INTO knowledge_chunks (market_code, topic, source_url, source_date, language, content, embedding, embedding_model, valid_until)
+           VALUES ($1,$2,$3,$4::date,$5,$6,$7::vector,$8, CASE WHEN $9::int IS NULL THEN NULL ELSE current_date + $9::int END)""",
         args.get("market_code"), args["topic"], args.get("source_url"), args.get("source_date"), args.get("language"),
-        args["content"], vec, args.get("valid_days"),
+        args["content"], vec, model, args.get("valid_days"),
     )
     return ok({"stored": True})
 

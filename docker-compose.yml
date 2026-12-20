@@ -55,7 +55,11 @@ services:
       REDIS_URL: redis://redis:6379/0
       S3_ENDPOINT: http://minio:9000
       LANGFUSE_HOST: http://langfuse-web:3000
+      LANGFUSE_PUBLIC_KEY: ${LANGFUSE_PUBLIC_KEY:-}
+      LANGFUSE_SECRET_KEY: ${LANGFUSE_SECRET_KEY:-}
       CHATWOOT_URL: http://chatwoot:3000
+      EMBED_URL: http://embeddings:80
+      EMBED_PROVIDER: ${EMBED_PROVIDER:-local}
     volumes:
       - ./config:/app/config:ro
       - ./prompts:/app/prompts:ro
@@ -68,6 +72,25 @@ services:
       redis: { condition: service_healthy }
     command: ["uvicorn", "brain.main:app", "--host", "0.0.0.0", "--port", "8000", "--proxy-headers"]
     expose: ["8000"]
+    # sem depends_on no embeddings de propósito: enquanto o modelo baixa (ou se o serviço cair), a busca é por palavras
+
+  # ───────────────────────── busca por significado (BGE-M3 local) ─────────────────────────
+  # Hugging Face Text Embeddings Inference (CPU) servindo BAAI/bge-m3 (MIT, 1024 dims, multilíngue). Sem porta no host:
+  # só o brain fala com ele (http://embeddings:80). Primeira subida baixa ~2,3 GB para o volume embeddings_cache.
+  embeddings:
+    <<: *common
+    image: ghcr.io/huggingface/text-embeddings-inference:cpu-1.8
+    command: ["--model-id", "BAAI/bge-m3"]
+    volumes:
+      - embeddings_cache:/data
+    expose: ["80"]
+    mem_limit: 6g
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:80/health || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 15m
 
   # ───────────────────────── WhatsApp da Huda no telefone (WA_TRANSPORT=phone) ─────────────────────────
   # Evolution API v2 (Baileys). Sem porta no host: só o brain fala com ela (http://evolution:8080).
@@ -176,6 +199,14 @@ services:
       LANGFUSE_S3_EVENT_UPLOAD_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD}
       LANGFUSE_S3_EVENT_UPLOAD_FORCE_PATH_STYLE: "true"
       TELEMETRY_ENABLED: "false"
+      CLICKHOUSE_CLUSTER_ENABLED: "false"   # ClickHouse de um nó só (sem Zookeeper); sem isto as migrações usam ON CLUSTER e o web reinicia em loop
+      # inicialização headless: org/projeto e chaves criados na partida, para os traces do brain chegarem sem abrir a interface
+      LANGFUSE_INIT_ORG_ID: htc
+      LANGFUSE_INIT_ORG_NAME: High Class
+      LANGFUSE_INIT_PROJECT_ID: huda
+      LANGFUSE_INIT_PROJECT_NAME: Huda
+      LANGFUSE_INIT_PROJECT_PUBLIC_KEY: ${LANGFUSE_PUBLIC_KEY:-}
+      LANGFUSE_INIT_PROJECT_SECRET_KEY: ${LANGFUSE_SECRET_KEY:-}
     depends_on:
       postgres: { condition: service_healthy }
       clickhouse: { condition: service_started }
@@ -199,6 +230,7 @@ services:
       LANGFUSE_S3_EVENT_UPLOAD_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD}
       LANGFUSE_S3_EVENT_UPLOAD_FORCE_PATH_STYLE: "true"
       TELEMETRY_ENABLED: "false"
+      CLICKHOUSE_CLUSTER_ENABLED: "false"
     depends_on: [langfuse-web]
 
   clickhouse:
@@ -236,3 +268,4 @@ volumes:
   caddydata:
   caddyconfig:
   evolution_instances:
+  embeddings_cache:
