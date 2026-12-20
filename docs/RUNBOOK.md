@@ -7,7 +7,7 @@
 3. `git clone` → `cp .env.example .env` → gere os segredos (`openssl rand -hex 32`, Fernet para `FIELD_ENCRYPTION_KEY`).
 4. `make up` → `make migrate` → `make seed` (opcional, para ver o dashboard vivo) → abra `https://brain.suaagencia.ae/`.
 5. Chatwoot: crie a conta admin em `/inbox`, uma inbox "Humanos" (API channel), um agente-bot; copie `CHATWOOT_API_TOKEN` e `CHATWOOT_HUMAN_INBOX_ID` para o `.env`; instale o app do Chatwoot no celular do CEO.
-6. Langfuse: crie o projeto em `/langfuse`, copie as chaves para o `.env`. `make restart`.
+6. Langfuse: org "High Class" e projeto "Huda" são criados sozinhos na partida com as chaves do `.env` (ver "Langfuse (traces da Huda)" abaixo).
 7. **Jev (TypeSafe AI)**: crie a chave em typesafe.ai (API pública `https://api.typesafe.ai/v1/systemone`, `JEV_MODEL=jev-latest`) e preencha `JEV_API_KEY`. Teste com `make jev-smoke` — sem a chave a máquina funciona em modo degradado (Haiku + regras; gates de risco desligados). Nunca coloque a chave em prompt ou doc.
 8. Humanos: preencha em `.env` os WhatsApps dos motoristas, do pessoal de resolução (`RESOLVER_*`) e do plantão; a programação de campo e de resolução sai por `FIELD_WHATSAPP_NUMBER_ID`.
 9. `make check` — revisão estática (agentes, departamentos, prompts, ferramentas, segredos). Deve terminar em "OK".
@@ -77,6 +77,25 @@ Guia completo: `docs/WHATSAPP_TELEFONE.md`. Resumo:
 | Alerta "WhatsApp da Huda (telefone) desconectou" | celular sem internet, aparelho removido ou sessão expirada | confira o celular; na tela, "Reiniciar conexão"; se continuar desconectado, leia o QR de novo |
 | Mensagens chegam no celular mas a Huda não responde | webhook não configurado ou token diferente | `make logs` e procure `wa_phone_setup_ok`/`wa_phone_setup_failed`; confira `EVOLUTION_WEBHOOK_TOKEN`; `make restart` |
 | Tela mostra "Evolution indisponível" | serviço `evolution` parado ou database `evolution` inexistente | `docker compose ps evolution`; `make evolution-db`; `docker compose up -d evolution` |
+
+## Busca por significado (BGE-M3 local)
+
+A base de conhecimento (`knowledge_chunks`) é buscada por significado com o modelo BAAI/bge-m3 (multilíngue, 1024 dims), servido pelo serviço `embeddings` (Hugging Face TEI, CPU, sem porta no host). Pergunta em inglês, árabe ou russo acha trecho em português. A busca só compara vetores do modelo atual e completa com a busca por palavras; com o serviço fora (ou ainda baixando o modelo), cai só na busca por palavras — a Huda continua respondendo.
+
+- Subir: `make migrate` (migração 018, coluna `embedding_model`) → `make up` (rebuild do brain e sobe o `embeddings`). Na primeira vez ele baixa ~2,3 GB para o volume `embeddings_cache`; acompanhe com `docker compose logs -f embeddings` até `Ready` e `docker compose ps embeddings` mostrar `healthy`. Usa até 6 GB de RAM.
+- Reindexar: `make reembed-knowledge` — recalcula todo trecho sem embedding ou de outro modelo, em lotes de 16, e imprime quantos atualizou. Idempotente; rode depois da primeira subida, depois de trocar de provedor e se `make ingest-knowledge`/a ingestão automática rodou com o serviço fora. Se falhar no meio, rode de novo.
+- Voltar ao Voyage: no `.env`, `EMBED_PROVIDER=voyage` e `VOYAGE_API_KEY=...`; `make restart` e `make reembed-knowledge` (até reindexar, só a busca por palavras acha os trechos). Para voltar ao local: tire `EMBED_PROVIDER` (padrão `local`), `make restart`, `make reembed-knowledge`.
+- Conferir: `make psql` → `SELECT embedding_model, count(*) FROM knowledge_chunks GROUP BY 1;` (tudo em `BAAI/bge-m3`, nada `NULL`).
+
+## Langfuse (traces da Huda)
+
+O `langfuse-web` cria na partida a org `htc` (High Class) e o projeto `huda` (Huda) com as chaves `LANGFUSE_PUBLIC_KEY`/`LANGFUSE_SECRET_KEY` do `.env` — as mesmas que o brain usa para enviar os traces (`LANGFUSE_HOST=http://langfuse-web:3000`). Ninguém precisa clicar na interface.
+
+- Gerar as chaves (uma vez, na máquina; nunca em prompt ou doc):
+  `echo "LANGFUSE_PUBLIC_KEY=pk-lf-$(openssl rand -hex 16)"` e `echo "LANGFUSE_SECRET_KEY=sk-lf-$(openssl rand -hex 32)"` → cole as duas linhas no `.env`.
+- Aplicar: `docker compose up -d langfuse-web langfuse-worker` e `make restart`. Os traces aparecem em `/langfuse` → projeto Huda.
+- A inicialização só cria o que não existe: trocar as chaves depois exige criar um par novo na interface (Settings → API Keys) com os mesmos valores do `.env`, ou apagar o par antigo lá.
+- `langfuse-web` reiniciando com "There is no Zookeeper configuration ... ON CLUSTER": falta `CLICKHOUSE_CLUSTER_ENABLED: "false"` (ClickHouse de um nó só) no web e no worker — já está no `docker-compose.yml`; `docker compose up -d langfuse-web langfuse-worker`.
 
 ## Segurança
 

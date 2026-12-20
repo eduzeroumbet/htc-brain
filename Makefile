@@ -1,4 +1,4 @@
-.PHONY: up down restart logs migrate evolution-db seed evals shell psql telegram-webhook purge-pii backup status ingest-knowledge sync-renewals check jev-smoke
+.PHONY: up down restart logs migrate evolution-db seed evals shell psql telegram-webhook purge-pii backup status ingest-knowledge reembed-knowledge sync-renewals check jev-smoke
 
 COMPOSE ?= docker compose
 
@@ -45,6 +45,9 @@ jev-smoke:     ## testa a chave do Jev com uma triagem real (precisa de JEV_API_
 
 ingest-knowledge: ## grava knowledge/**/*.md em knowledge_chunks (treinamentos da HCTE)
 	$(COMPOSE) exec brain python -m scripts.ingest_knowledge
+
+reembed-knowledge: ## recalcula embeddings de knowledge_chunks sem vetor ou de outro modelo (idempotente)
+	$(COMPOSE) exec brain python -m scripts.reembed_knowledge
 
 sync-renewals: ## carrega config/renewals_hcte.yaml na tabela renewals e lista o que vence em 120 dias
 	$(COMPOSE) exec brain python -m scripts.sync_renewals
