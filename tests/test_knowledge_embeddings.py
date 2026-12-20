@@ -141,3 +141,20 @@ async def test_reembed_em_lotes_de_16(requests: list[httpx.Request], monkeypatch
     assert await reembed_knowledge.main(close_pool=False) == 0
     assert [len(json.loads(r.content)["inputs"]) for r in requests] == [16, 4]
     assert len(updates) == 20 and all(a[1] == "BAAI/bge-m3" for a in updates)
+
+
+def test_keyword_search_sql_parenteses_balanceados(monkeypatch):
+    """Regressão: o filtro de palavras cortava o ')' de cada termo (t[:-6]) e o Postgres recusava o SQL."""
+    import asyncio
+    from brain.tools import knowledge as k
+    captured = {}
+
+    async def fake_fetch(sql, *params):
+        captured["sql"] = sql
+        return []
+
+    monkeypatch.setattr(k.db, "fetch", fake_fetch)
+    asyncio.run(k._keyword_search({"query": "pagamento cartao deposito"}, 3, []))
+    sql = captured["sql"]
+    assert sql.count("(") == sql.count(")")
+    assert "(content ILIKE $2) OR (content ILIKE $3)" in sql or "(content ILIKE $1) OR (content ILIKE $2)" in sql

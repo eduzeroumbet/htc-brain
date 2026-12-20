@@ -91,7 +91,7 @@ async def _keyword_search(args: dict[str, Any], limit: int, exclude_ids: list[in
     score_terms = []
     for w in words:
         params.append(f"%{w}%"); score_terms.append(f"(content ILIKE ${len(params)})::int")
-    conds.append("(" + " OR ".join(t[:-6] for t in score_terms) + ")")
+    conds.append("(" + " OR ".join(t.removesuffix("::int") for t in score_terms) + ")")  # cada termo é "(content ILIKE $n)::int"; tira só o ::int
     if exclude_ids:
         params.append(exclude_ids); conds.append(f"id <> ALL(${len(params)}::bigint[])")
     order = "(" + " + ".join(score_terms) + ") DESC, source_date DESC NULLS LAST"
