@@ -96,6 +96,7 @@ class Settings(BaseSettings):
     # HTC OS (painel da High Class, brain/integrations/htc_os.py): vazio = integração desligada, sem erro
     htc_os_url: str = Field("", alias="HTC_OS_URL")                     # ex.: https://higclass.llc (sem barra no fim)
     htc_os_hub_token: str = Field("", alias="HTC_OS_HUB_TOKEN")         # Bearer nos dois sentidos (ingest e /webhooks/htc-os/reply)
+    app_version: str = Field("", alias="APP_VERSION")                   # vai no heartbeat; vazio = git sha curto (ou versão do pacote)
 
     # WhatsApp para +55: pausado até o teste de entrega passar (erro 130497). Só humano liga; nenhum código liga sozinho.
     wa_br_delivery_enabled: bool = Field(False, alias="WA_BR_DELIVERY_ENABLED")
@@ -147,6 +148,14 @@ class Settings(BaseSettings):
     # segurança
     field_encryption_key: str = Field("", alias="FIELD_ENCRYPTION_KEY")
     pii_retention_days_after_trip: int = Field(30, alias="PII_RETENTION_DAYS_AFTER_TRIP")
+
+    # retenção de logs/telemetria (brain/core/retention.py): exporta para o S3 do backup, confere e só então apaga
+    retention_enabled: bool = Field(True, alias="RETENTION_ENABLED")
+    retention_days: int = Field(90, alias="RETENTION_DAYS")
+    backup_s3_bucket: str = Field("", alias="BACKUP_S3_BUCKET")         # o mesmo do cron brain-backup; vazio = não exporta nem apaga
+    backup_s3_prefix: str = Field("retention", alias="BACKUP_S3_PREFIX")
+    aws_region: str = Field("", alias="AWS_REGION")
+    aws_cli: str = Field("aws", alias="AWS_CLI")                       # no host do cron é /snap/bin/aws
 
 
 @lru_cache

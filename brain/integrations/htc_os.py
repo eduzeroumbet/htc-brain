@@ -29,18 +29,29 @@ Entrada: POST /webhooks/htc-os/reply (responder()): Bearer em tempo constante; i
 mode "send" envia o texto pelo canal; "brief" entrega ao consultor, que redige no tom da Huda. Fora da janela de 24 h → 409
 {"error": "fora_da_janela_24h"}; contato descadastrado → 409 {"error": "descadastrado"}. Registro na conversa como mensagem da Huda
 (author ai:consultant), para não pausar o atendimento.
+
+Consultas (mesmo Bearer + X-HTC: 1, timeout 6 s, None em erro, nunca levantam exceção):
+- catalogo_buscar → GET /api/hub/catalog/search?q=&type=&emirate=&limit= (cache de 60 s por busca igual); tools/catalog.py.
+- catalogo_item → GET /api/hub/catalog/item/:code (404 = None).
+- memoria_cliente → GET /api/hub/memory?external_id=… ou ?phone=… (agents/consultant.py, antes de responder).
+- heartbeat → POST /api/hub/ingest {event: "heartbeat", source, at, version, outbox_pending, last_message_at}, a cada 5 min.
 """
 from __future__ import annotations
 
 import asyncio
 import hashlib
+import importlib.metadata
 import json
 import math
 import re
 import secrets
+import subprocess
+import time
 import uuid
 from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 import httpx
 import structlog
@@ -77,8 +88,15 @@ ACAO_TRANSBORDO = {
     "dsar": "Encaminhar o pedido sobre dados pessoais ao Jurídico (prazo legal).",
 }
 
+CONSULTA_TIMEOUT_S = 6.0       # catálogo, memória e heartbeat: quem chama não espera mais que isso
+CACHE_S = 60.0                 # buscas iguais no catálogo
+CACHE_MAX = 256
+
 _dormir = asyncio.sleep                          # testes trocam por um sono instantâneo
 _transport: httpx.AsyncBaseTransport | None = None   # testes trocam por httpx.MockTransport (sem rede)
+_relogio = time.monotonic                        # validade do cache (testes trocam)
+_cache_busca: dict[tuple[Any, ...], tuple[float, list[dict[str, Any]]]] = {}
+_versao: str | None = None
 
 
 def agora() -> datetime:
@@ -571,3 +589,156 @@ async def responder(body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
     log.info("htc_os_reply_sent", request_id=request_id, lead_id=lead_id, author=autor)
     ao_trocar(lead_id, conv_id, None, texto)
     return 200, {"ok": True, "message_id": message_id}
+
+
+# ───────────────────────── consultas: catálogo, memória do cliente e heartbeat ─────────────────────────
+# GET /api/hub/catalog/search, /api/hub/catalog/item/:code e /api/hub/memory; POST /api/hub/ingest com event "heartbeat".
+# Timeout de 6 s, sem retentativa: quem chama (ferramenta do agente, contexto da conversa) segue sem o dado. Nunca levantam
+# exceção; erro = None e log sem token nem parâmetros (q e phone podem trazer dado do cliente).
+
+def _cabecalhos() -> dict[str, str]:
+    return {"Authorization": f"Bearer {get_settings().htc_os_hub_token}", "X-HTC": "1"}
+
+
+def _url(caminho: str) -> str:
+    return f"{get_settings().htc_os_url.strip().rstrip('/')}{caminho}"
+
+
+async def _get(caminho: str, params: dict[str, Any] | None = None, *, log_caminho: str | None = None) -> Any | None:
+    """GET no hub. None = desligado, erro de rede, HTTP ≠ 2xx (404 incluso) ou JSON inválido."""
+    if not enabled():
+        return None
+    rotulo = log_caminho or caminho
+    try:
+        async with httpx.AsyncClient(timeout=CONSULTA_TIMEOUT_S, transport=_transport) as c:
+            r = await c.get(_url(caminho), params=params, headers=_cabecalhos())
+        if r.status_code == 404:
+            return None
+        if r.status_code >= 300:
+            log.warning("htc_os_query_failed", path=rotulo, error=f"HTTP {r.status_code}")
+            return None
+        return r.json()
+    except Exception as exc:  # noqa: BLE001 — timeout, rede, JSON inválido: quem chama segue sem o dado
+        log.warning("htc_os_query_failed", path=rotulo, error=_erro(exc))
+        return None
+
+
+def _itens(dados: Any) -> list[dict[str, Any]] | None:
+    """Resposta da busca: {"items": [...]} ou a lista direto."""
+    if isinstance(dados, dict):
+        dados = dados.get("items")
+    if not isinstance(dados, list):
+        return None
+    return [i for i in dados if isinstance(i, dict)]
+
+
+async def catalogo_buscar(q: str | None, type: str | None = None, emirate: str | None = None,  # noqa: A002 — nome do contrato
+                          limit: int = 8) -> list[dict[str, Any]] | None:
+    """Busca no catálogo do HTC OS. Lista de itens (pode ser vazia) ou None em erro/desligado. Cache de 60 s por busca igual."""
+    if not enabled():
+        return None
+    chave = (str(q or "").strip().lower(), type or None, emirate or None, int(limit))
+    agora_s = _relogio()
+    guardado = _cache_busca.get(chave)
+    if guardado and guardado[0] > agora_s:
+        return [dict(i) for i in guardado[1]]
+    params = {"q": chave[0], "limit": chave[3]}
+    if type:
+        params["type"] = type
+    if emirate:
+        params["emirate"] = emirate
+    itens = _itens(await _get("/api/hub/catalog/search", params))
+    if itens is None:
+        return None
+    if len(_cache_busca) >= CACHE_MAX:   # cache pequeno: descarta os vencidos e, se ainda cheio, tudo
+        for k in [k for k, v in _cache_busca.items() if v[0] <= agora_s]:
+            _cache_busca.pop(k, None)
+        if len(_cache_busca) >= CACHE_MAX:
+            _cache_busca.clear()
+    _cache_busca[chave] = (agora_s + CACHE_S, itens)
+    return [dict(i) for i in itens]
+
+
+async def catalogo_item(code: str | None) -> dict[str, Any] | None:
+    """Item do catálogo do HTC OS pelo code. None = não existe (404), erro ou desligado."""
+    code = str(code or "").strip()
+    if not code:
+        return None
+    dados = await _get(f"/api/hub/catalog/item/{quote(code, safe='')}", log_caminho="/api/hub/catalog/item/:code")
+    if isinstance(dados, dict) and isinstance(dados.get("item"), dict):
+        dados = dados["item"]
+    return dados if isinstance(dados, dict) and dados else None
+
+
+async def memoria_cliente(external_id: str | None = None, phone: str | None = None) -> dict[str, Any] | None:
+    """Memória do contato no HTC OS por external_id (whatsapp:<wa_id>) ou, sem ele, pelo telefone E.164.
+    {found, contact_id, name, memory, last_trip} ou None em erro/desligado."""
+    if external_id:
+        params = {"external_id": external_id}
+    elif e164(phone):
+        params = {"phone": e164(phone)}
+    else:
+        return None
+    dados = await _get("/api/hub/memory", params)
+    return dados if isinstance(dados, dict) else None
+
+
+def versao() -> str:
+    """APP_VERSION; sem ela, o git sha curto do checkout; sem git, a versão do pacote."""
+    global _versao
+    if _versao is None:
+        _versao = get_settings().app_version.strip()
+        if not _versao:
+            try:
+                r = subprocess.run(["git", "rev-parse", "--short", "HEAD"], capture_output=True, text=True, timeout=5,
+                                   cwd=Path(__file__).resolve().parents[2])
+                _versao = r.stdout.strip() if r.returncode == 0 else ""
+            except Exception:  # noqa: BLE001 — imagem sem git
+                _versao = ""
+        if not _versao:
+            try:
+                _versao = importlib.metadata.version("dubai-ai-agency-brain")
+            except importlib.metadata.PackageNotFoundError:
+                _versao = "unknown"
+    return _versao
+
+
+def montar_heartbeat(version: str, outbox_pending: int | None, last_message_at: datetime | None,
+                     at: datetime | None = None) -> dict[str, Any]:
+    """Sinal de vida no contrato do hub: sem event_id nem contato."""
+    def z(d: datetime) -> str:
+        return d.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+    return {"event": "heartbeat", "source": SOURCE, "at": z(at or agora()), "version": version,
+            "outbox_pending": outbox_pending, "last_message_at": z(last_message_at) if last_message_at else None}
+
+
+async def heartbeat() -> dict[str, Any] | None:
+    """Scheduler, a cada 5 min: avisa o HTC OS que a Huda está viva. Desligado = não faz nada. Nunca levanta exceção."""
+    if not enabled():
+        return None
+    pendentes: int | None = None
+    ultima: datetime | None = None
+    try:
+        row = await db.fetchrow("SELECT count(*) AS n FROM htc_os_outbox WHERE status = 'pending'")
+        pendentes = int((row or {}).get("n") or 0)
+    except Exception as exc:  # noqa: BLE001 — banco fora: o sinal vai mesmo assim, com null
+        log.warning("htc_os_heartbeat_query_failed", what="outbox_pending", error=_erro(exc))
+    try:
+        row = await db.fetchrow("SELECT created_at FROM messages WHERE direction = 'in' AND author = 'client' "
+                                "ORDER BY id DESC LIMIT 1")
+        ultima = (row or {}).get("created_at")
+    except Exception as exc:  # noqa: BLE001
+        log.warning("htc_os_heartbeat_query_failed", what="last_message_at", error=_erro(exc))
+    payload = montar_heartbeat(versao(), pendentes, ultima)
+    try:
+        body = json.dumps(payload, ensure_ascii=False, default=str).encode()
+        async with httpx.AsyncClient(timeout=CONSULTA_TIMEOUT_S, transport=_transport) as c:
+            r = await c.post(_url("/api/hub/ingest"), content=body,
+                             headers={**_cabecalhos(), "Content-Type": "application/json"})
+        if r.status_code >= 300:
+            log.warning("htc_os_heartbeat_failed", error=f"HTTP {r.status_code}")
+            return None
+        return r.json()
+    except Exception as exc:  # noqa: BLE001
+        log.warning("htc_os_heartbeat_failed", error=_erro(exc))
+        return None

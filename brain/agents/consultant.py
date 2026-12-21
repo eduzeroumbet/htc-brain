@@ -39,6 +39,48 @@ FAILURE_BRIDGES = {
 
 def _lang(event: dict, lead: dict) -> str:
     return ((event.get("language") or lead.get("language") or "pt").split("-")[0]).lower()
+
+
+MEMORIA_MAX_CHARS = 1500
+
+
+async def memoria_htc_os(lead: dict[str, Any]) -> str:
+    """Bloco "Memória do cliente (HTC OS)" para o contexto: busca por external_id (whatsapp:<wa_id>) e, se o painel não
+    conhece esse id, pelo telefone E.164. Desligado, erro, timeout ou não encontrado = "" (segue sem o bloco).
+    Tudo dentro de htc_os.CONSULTA_TIMEOUT_S, mesmo com as duas consultas."""
+    async def _buscar() -> dict[str, Any] | None:
+        mem = await htc_os.memoria_cliente(external_id=htc_os.external_id(lead["channel"], lead["channel_user_id"]))
+        if mem is not None and not mem.get("found") and lead.get("phone"):
+            mem = await htc_os.memoria_cliente(phone=lead["phone"])
+        return mem
+
+    if not htc_os.enabled():
+        return ""
+    try:
+        mem = await asyncio.wait_for(_buscar(), timeout=htc_os.CONSULTA_TIMEOUT_S)
+    except Exception as exc:  # noqa: BLE001 — memória é opcional: a resposta ao cliente não espera nem quebra por ela
+        log.warning("htc_os_memory_skipped", lead=str(lead.get("id"))[:8], error=type(exc).__name__)
+        return ""
+    if not mem or not mem.get("found"):
+        return ""
+    linhas = []
+    if mem.get("name"):
+        linhas.append(f"nome: {mem['name']}")
+    if mem.get("memory"):
+        dado = mem["memory"] if isinstance(mem["memory"], str) else json.dumps(mem["memory"], ensure_ascii=False,
+                                                                                 separators=(",", ":"), default=str)
+        linhas.append(f"memória: {dado[:MEMORIA_MAX_CHARS]}")
+    viagem = mem.get("last_trip") if isinstance(mem.get("last_trip"), dict) else None
+    if viagem:
+        partes = [str(viagem[k]) for k in ("code", "stage_label") if viagem.get(k)] or [str(viagem.get("stage") or "")]
+        datas = " a ".join(str(viagem[k]) for k in ("arrival", "departure") if viagem.get(k))
+        linhas.append("última viagem: " + " · ".join(p for p in (*partes, datas) if p))
+    if not linhas:
+        return ""
+    return ("[Memória do cliente (HTC OS) — uso interno: personalize a conversa, não cite a origem]\n"
+            + guardrails.untrusted("fonte", "\n".join(linhas), MEMORIA_MAX_CHARS + 600))
+
+
 RETRY_DELAYS_S = (120, 600)   # falha do agente: nova tentativa da mesma mensagem em 2 min (retry=1) e 10 min (retry=2)
 
 
@@ -131,6 +173,9 @@ class ConsultantAgent(BaseAgent):
             f"{'[última mensagem do cliente — você retorna agora com a confirmação da equipe]' if brief else '[mensagem do cliente agora]'}\n"
             f"{guardrails.untrusted('mensagem_cliente', event.get('text', ''))}"
         )
+        memoria = await memoria_htc_os(lead)
+        if memoria:
+            user_prompt += f"\n{memoria}"
         if event.get("media_url"):
             user_prompt += f"\n[anexo]\n{guardrails.untrusted('anexo', str(event['media_url']), 500)}"
         if notes:

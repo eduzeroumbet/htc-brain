@@ -105,6 +105,47 @@ Webhooks a registrar (todos em `https://SEU_DOMINIO`):
   `meta_leadgen_fetch_failed` (status, código e `fbtrace_id`, sem token). Teste no
   [Lead Ads Testing Tool](https://developers.facebook.com/tools/lead-ads-testing). Só funciona com `HTC_OS_URL` preenchido.
 
+### Huda ↔ HTC OS: catálogo, memória do cliente e heartbeat
+
+Mesmo `HTC_OS_URL` e `Bearer HTC_OS_HUB_TOKEN` (+ `X-HTC: 1`) do ingest; `HTC_OS_URL` vazio desliga as três ligações.
+Timeout de 6 s, sem exceção para o atendimento (erro = segue sem o dado; log sem token). Código em `brain/integrations/htc_os.py`.
+
+- **Catálogo** (`GET /api/hub/catalog/search` e `/api/hub/catalog/item/:code`): `search_catalog` e `get_item`
+  (`brain/tools/catalog.py`) consultam primeiro o HTC OS, fonte única do catálogo. O item chega ao agente na forma de sempre
+  (`sku` = code, `kind` = type, `name` = título no idioma do cliente via `language` pt/en/es/ar, senão en, `location` = emirado,
+  `sell_price_usd` = price_usd, `photo`…) com `"source": "htc_os"`. HTC OS desligado, com erro ou sem resultado → consulta antiga
+  em `catalog_items` com `"source": "local_fallback"`. Buscas iguais ficam 60 s em cache. Custo, net e fornecedor não vêm do HTC OS.
+  `seasonal_price` e `low_occupancy_hotels` continuam só no catálogo local.
+- **Memória do cliente** (`GET /api/hub/memory`): antes de cada resposta o consultor busca pelo `external_id`
+  (`whatsapp:<wa_id>`) e, se o painel não conhece esse id, pelo telefone E.164 do lead. Encontrou → bloco
+  "Memória do cliente (HTC OS)" no contexto (nome, memória em JSON compacto até 1.500 caracteres, última viagem). Falhou → sem bloco.
+- **Heartbeat** (`POST /api/hub/ingest` com `event: "heartbeat"`): a cada 5 min, com `version` (`APP_VERSION`, senão o git sha,
+  senão a versão do pacote), `outbox_pending` (pendentes em `htc_os_outbox`) e `last_message_at` (última mensagem de cliente, UTC).
+
+### Retenção de logs (90 dias)
+
+Job diário às 04:30 (Asia/Dubai, `brain/core/retention.py`). Para cada tabela abaixo, as linhas com mais de `RETENTION_DAYS`
+(padrão 90) são exportadas em JSONL gzip, enviadas com o AWS CLI (`aws s3 cp`, `STANDARD_IA`, como o cron do backup) para
+`s3://$BACKUP_S3_BUCKET/$BACKUP_S3_PREFIX/<tabela>/<AAAA>/<MM>/`, conferidas com `aws s3api head-object` (tamanho igual ao do
+arquivo) e **só então** apagadas, pelos ids que foram para a cópia. Falhou a cópia ou a conferência → nada é apagado
+(nova tentativa no dia seguinte). No máximo 50 mil linhas por tabela por dia (o atraso se esgota nos dias seguintes).
+
+| Tabela | Corte | O que é |
+| --- | --- | --- |
+| `agent_runs` | `created_at` | execução dos agentes (custo, tokens, erro) |
+| `health_checks` | `checked_at` | checagens do SysOps a cada 5 min |
+| `sla_checks` | `checked_at` | medições de SLA do Auditor |
+| `delivery_failure_events` | `occurred_at` | falhas permanentes de entrega do WhatsApp |
+| `htc_os_outbox` | `created_at` | só eventos já entregues (`sent`); o último `lead` de cada contato fica |
+
+Nunca entram: conversas, mensagens, leads, reservas, cotações, pagamentos, consentimentos, descadastros, transbordos.
+Eventos do bus ficam no Redis (stream com `maxlen`), não no banco.
+
+Variáveis: `RETENTION_ENABLED` (padrão `true`), `RETENTION_DAYS` (90), `BACKUP_S3_BUCKET` (o mesmo bucket do cron
+`brain-backup`, saída `backup_bucket` do Terraform; **vazio = não exporta nem apaga**), `BACKUP_S3_PREFIX` (`retention`),
+`AWS_REGION`, `AWS_CLI` (padrão `aws`). O processo que roda o scheduler precisa ter o AWS CLI e credenciais com
+`s3:PutObject`/`s3:GetObject` no bucket (o papel da instância já tem).
+
 ## Como a máquina pensa
 
 1. Toda mensagem vira um evento em Redis Streams (`inbound`).

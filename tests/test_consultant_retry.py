@@ -78,6 +78,11 @@ def ctx(monkeypatch: pytest.MonkeyPatch) -> Ctx:
     monkeypatch.setattr(bus, "schedule_retry", schedule_retry)
     monkeypatch.setattr(mod.htc_os, "ao_trocar", lambda *a, **k: None)
 
+    async def sem_memoria(lead: dict[str, Any]) -> str:   # sem rede mesmo com HTC_OS_URL no .env
+        return ""
+
+    monkeypatch.setattr(mod, "memoria_htc_os", sem_memoria)
+
     real_sleep = asyncio.sleep
 
     async def sleep(delay: float, *a: Any, **k: Any) -> None:
