@@ -1,16 +1,57 @@
-"""Catálogo: a ÚNICA fonte de preço e disponibilidade que um agente pode citar."""
+"""Catálogo: a ÚNICA fonte de preço e disponibilidade que um agente pode citar.
+
+search_catalog e get_item consultam primeiro o catálogo do HTC OS (fonte única, integrations/htc_os.py); HTC OS desligado,
+com erro ou sem resultado → catalog_items local (reserva). Cada item leva "source": "htc_os" | "local_fallback".
+Do HTC OS só passam os campos de venda (_do_htc_os, lista fechada): nunca custo, net_price nem fornecedor.
+"""
 from __future__ import annotations
 
 from typing import Any
 
 from brain.core import db
+from brain.integrations import htc_os
 from brain.tools import create_sdk_mcp_server, ok, tool
 
 SERVER = "catalog"
+IDIOMAS_TITULO = ("pt", "en", "es", "ar")
+FONTE_HTC_OS = "htc_os"
+FONTE_LOCAL = "local_fallback"
 
 
-@tool("search_catalog", "Busca produtos ativos por tipo (hotel, experience, transfer, package, visa, insurance, esim), texto, adequação (family, honeymoon, luxury, budget, halal, vegetarian) e mercado. Preços já com markup em USD.", {"kind": str, "query": str, "suitable_for": str, "market_code": str, "max_price_usd": float, "limit": int})
+def _idioma(args: dict[str, Any]) -> str:
+    lang = str(args.get("language") or "").split("-")[0].strip().lower()
+    return lang if lang in IDIOMAS_TITULO else "en"
+
+
+def _do_htc_os(item: dict[str, Any], lang: str) -> dict[str, Any]:
+    """Item do HTC OS na forma que o agente já recebe do catalog_items. Lista fechada de campos."""
+    titulos = [item.get(f"title_{lang}"), item.get("title_en"), *(item.get(f"title_{x}") for x in IDIOMAS_TITULO)]
+    return {
+        "sku": item.get("code"), "kind": item.get("type"), "name": next((t for t in titulos if t), None),
+        "description": item.get("description"), "location": item.get("emirate"), "duration": item.get("duration"),
+        "capacity": item.get("capacity"), "sell_price_usd": item.get("price_usd"), "price_basis": item.get("unit"),
+        "star_rating": item.get("stars"), "room": item.get("room"), "board": item.get("board"), "photo": item.get("photo"),
+        "source": FONTE_HTC_OS,
+    }
+
+
+async def _buscar_htc_os(args: dict[str, Any]) -> list[dict[str, Any]]:
+    itens = await htc_os.catalogo_buscar(args.get("query") or "", type=args.get("kind") or None,
+                                         emirate=args.get("emirate") or None, limit=int(args.get("limit") or 8))
+    lang = _idioma(args)
+    out = [_do_htc_os(i, lang) for i in itens or []]
+    if args.get("max_price_usd"):
+        teto = float(args["max_price_usd"])
+        out = [i for i in out if i["sell_price_usd"] is not None and float(i["sell_price_usd"]) <= teto]
+    return out
+
+
+@tool("search_catalog", "Busca produtos ativos por tipo (hotel, experience, transfer, package, visa, insurance, esim), texto, emirado, adequação (family, honeymoon, luxury, budget, halal, vegetarian) e mercado. Preços já com markup em USD. language (pt/en/es/ar) = idioma do cliente para o nome do item.", {"kind": str, "query": str, "emirate": str, "suitable_for": str, "market_code": str, "max_price_usd": float, "limit": int, "language": str})
 async def search_catalog(args: dict[str, Any]) -> dict[str, Any]:
+    if htc_os.enabled():
+        itens = await _buscar_htc_os(args)
+        if itens:
+            return ok(itens)
     conds, params = ["c.active"], []
     if args.get("kind"):
         params.append(args["kind"]); conds.append(f"c.kind = ${len(params)}")
@@ -31,16 +72,20 @@ async def search_catalog(args: dict[str, Any]) -> dict[str, Any]:
             WHERE {' AND '.join(conds)} ORDER BY c.kind, c.sell_price_usd LIMIT ${len(params)}""",
         *params,
     )
-    return ok(rows)
+    return ok([{**r, "source": FONTE_LOCAL} for r in rows])
 
 
-@tool("get_item", "Detalhe completo de um item do catálogo pelo id ou sku.", {"id": str, "sku": str})
+@tool("get_item", "Detalhe completo de um item do catálogo pelo id ou sku (sku = code do catálogo HTC OS). language (pt/en/es/ar) = idioma do cliente para o nome.", {"id": str, "sku": str, "language": str})
 async def get_item(args: dict[str, Any]) -> dict[str, Any]:
+    if htc_os.enabled() and (args.get("sku") or args.get("id")):
+        item = await htc_os.catalogo_item(args.get("sku") or args.get("id"))
+        if item:
+            return ok(_do_htc_os(item, _idioma(args)))
     if args.get("id"):
         row = await db.fetchrow("SELECT * FROM catalog_items WHERE id = $1", args["id"])
     else:
         row = await db.fetchrow("SELECT * FROM catalog_items WHERE sku = $1", args.get("sku"))
-    return ok(row or {"found": False})
+    return ok({**row, "source": FONTE_LOCAL} if row else {"found": False, "source": FONTE_LOCAL})
 
 
 @tool("seasonal_price", "Preço de venda de um item para uma data (aplica multiplicadores de temporada). Retorna USD.", {"id": str, "date": str})

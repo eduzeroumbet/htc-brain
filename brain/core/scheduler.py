@@ -14,7 +14,7 @@ Prospecção
 Atendimento
   evento inbound (Jev → consultor) · */15min Concierge em viagem · follow-ups D+1/3/7 pela fila
   */60s transbordo para humano (alertas pendentes, atendido, SLA vencido → escalonamento)
-  */60s HTC OS — reenvia ao painel os eventos que falharam (htc_os_outbox)
+  */60s HTC OS — reenvia ao painel os eventos que falharam (htc_os_outbox) · */5min heartbeat ao HTC OS
 Operacional
   */30min confirma reservas e emite · */15min resolve problemas · 09:00 catálogo/preços · 18:00 campo de amanhã (motoristas, guias, resolução)
   Seg 08:30 frota · último dia 17:00 folha motoristas · Ter 09:30 renovações · 08:15 presentes
@@ -26,6 +26,7 @@ Parcerias · MICE · Pessoas · Jurídico · Reputação
   Qua 11:00 parceiras · dia 3 extratos de comissão · Qui 11:00 pipeline MICE · Seg 11:00 pessoas · dia 25 folha · Sex 10:00 jurídico · 12:00 avaliações públicas
 Infra
   */5min SysOps health_cycle (sem LLM; sev1 → diagnose) · Seg 08:00 relatório de infra · 03:30 purge PII · */30min rollup KPIs · */60s poll e-mail
+  04:30 retenção de logs/telemetria > 90 dias (cópia JSONL gzip no S3 do backup, conferida, e só então apaga — core/retention.py)
   */1h confirmações de descadastro sem resposta no prazo → tarefa humana (marketing segue suspenso)
 18:00  Frota & Motoristas  — agenda do dia seguinte para carros, motoristas e guias (HCTE)
 Seg 08:30 Frota            — multas RTA, horas, revisões (HCTE)
@@ -40,7 +41,7 @@ from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
 from apscheduler.triggers.interval import IntervalTrigger
 
-from brain.core import bus, consent, db, handoff
+from brain.core import bus, consent, db, handoff, retention
 from brain.integrations import htc_os
 from brain.settings import active_markets, agency_config
 
@@ -114,6 +115,8 @@ def build() -> AsyncIOScheduler:
     s.add_job(enqueue, IntervalTrigger(minutes=5), args=["consultant", "proposal_desk"], id="proposal_desk")   # promessa de 30 min
     s.add_job(handoff.varrer, IntervalTrigger(seconds=60), id="handoff_sweep")   # transbordo: alerta ≤ 1 min, atendido, SLA vencido
     s.add_job(htc_os.reprocessar, IntervalTrigger(seconds=60), id="htc_os_outbox")   # painel HTC OS: reenvia o que falhou (desligado sem HTC_OS_URL)
+    s.add_job(htc_os.heartbeat, IntervalTrigger(minutes=5), id="htc_os_heartbeat")   # sinal de vida ao HTC OS (desligado sem HTC_OS_URL)
+    s.add_job(retention.rodar, _cron(hour=4, minute=30), id="retention")   # logs > RETENTION_DAYS: cópia no S3 conferida → apaga
     s.add_job(enqueue, IntervalTrigger(seconds=60), args=["_channels", "poll_email"], id="poll_email")
 
     # HCTE — campo e administração
