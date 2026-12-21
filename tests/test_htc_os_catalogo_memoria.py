@@ -27,7 +27,7 @@ ITEM = {"code": "EXP-0042", "type": "experience", "title_pt": "Safári no desert
         "net_price": 40.0, "cost_usd": 40.0, "supplier": "Fornecedor X"}
 LOCAL = {"id": "c1", "sku": "LOCAL-1", "kind": "experience", "name": "Safari local", "sell_price_usd": 120.0}
 CAMPOS = {"sku", "kind", "name", "description", "location", "duration", "capacity", "sell_price_usd", "price_basis",
-          "star_rating", "room", "board", "photo", "source"}
+          "star_rating", "room", "board", "photo", "variants", "source"}
 
 
 class HTC:
@@ -119,12 +119,12 @@ async def test_search_catalog_mapeia_item_do_htc_os(htc: HTC, local_db: list[str
     assert set(item) == CAMPOS                      # lista fechada: nada de net_price, custo ou fornecedor
     assert item == {"sku": "EXP-0042", "kind": "experience", "name": "Safári no deserto", "description": "Dunas, jantar e show.",
                     "location": "Dubai", "duration": "6h", "capacity": 6, "sell_price_usd": 95.0, "price_basis": "per_person",
-                    "star_rating": None, "room": None, "board": None, "photo": "https://cdn.example.test/safari.jpg",
+                    "star_rating": None, "room": None, "board": None, "photo": "https://cdn.example.test/safari.jpg", "variants": [],
                     "source": "htc_os"}
     assert local_db == []                           # não tocou no catálogo local
     (req,) = htc.requests
     assert req.url.path == "/api/hub/catalog/search"
-    assert dict(req.url.params) == {"q": "safari", "type": "experience", "emirate": "Dubai", "limit": "5"}
+    assert dict(req.url.params) == {"q": "safari", "emirate": "Dubai", "limit": "5"}  # experience não existe no HTC OS: sem filtro de tipo
     assert req.headers["Authorization"] == f"Bearer {token}" and req.headers["X-HTC"] == "1"
 
 
@@ -347,3 +347,19 @@ def test_scheduler_tem_heartbeat_e_retencao() -> None:
     assert jobs["htc_os_heartbeat"].trigger.interval.total_seconds() == 300
     trig = str(jobs["retention"].trigger)
     assert "hour='4'" in trig and "minute='30'" in trig and "Asia/Dubai" in str(jobs["retention"].trigger.timezone)
+
+
+def test_item_no_formato_real_do_htc_os():
+    """Campos como o HTC OS manda (server/hub.js catalogForClient): desc_*, duration_h, pricing, room_type, image, variants."""
+    from brain.tools.catalog import _do_htc_os, _kind_htc_os
+    real = {"code": "TKT00026", "type": "atracao", "title_pt": "Burj Khalifa no topo", "title_en": "Burj Khalifa At the Top",
+            "title_ar": "برج خليفة", "desc_pt": "Andar 148.", "desc_en": "Level 148.", "emirate": "Dubai", "duration_h": 1.5,
+            "capacity": None, "price_usd": 210.68, "pricing": "pessoa", "stars": None, "room_type": None, "board": None,
+            "image": "https://highclass.llc/assets/fotos/burj.jpg",
+            "variants": [{"code": "TKT00024", "label": "Nível 124", "capacity": None, "pricing": "pessoa", "price_usd": 60, "duration_h": 1}]}
+    pt = _do_htc_os(real, "pt")
+    assert pt["name"] == "Burj Khalifa no topo" and pt["description"] == "Andar 148." and pt["duration"] == 1.5
+    assert pt["photo"].endswith("burj.jpg") and pt["price_basis"] == "pessoa"
+    assert pt["variants"][0]["sku"] == "TKT00024" and pt["variants"][0]["sell_price_usd"] == 60
+    assert _do_htc_os(real, "ar")["name"] == "برج خليفة" and _do_htc_os(real, "ar")["description"] == "Level 148."
+    assert _kind_htc_os("experience") is None and _kind_htc_os("hotel") == "hotel" and _kind_htc_os("insurance") == "seguro"

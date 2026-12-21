@@ -23,20 +23,44 @@ def _idioma(args: dict[str, Any]) -> str:
     return lang if lang in IDIOMAS_TITULO else "en"
 
 
+# kind da Huda → type do HTC OS (aeroporto, transfer, hotel, tour, atracao, extra, restaurante, seguro, taxa).
+# None = sem filtro (o HTC OS não tem esse tipo, a busca por texto e significado decide).
+KIND_HTC_OS: dict[str, str | None] = {
+    "hotel": "hotel", "transfer": "transfer", "insurance": "seguro", "experience": None, "package": None,
+    "visa": None, "esim": None, "tour": "tour", "atracao": "atracao", "attraction": "atracao", "extra": "extra",
+    "restaurante": "restaurante", "restaurant": "restaurante", "aeroporto": "aeroporto", "airport": "aeroporto",
+}
+
+
+def _kind_htc_os(kind: Any) -> str | None:
+    k = str(kind or "").strip().lower()
+    return KIND_HTC_OS.get(k) if k else None
+
+
 def _do_htc_os(item: dict[str, Any], lang: str) -> dict[str, Any]:
-    """Item do HTC OS na forma que o agente já recebe do catalog_items. Lista fechada de campos."""
+    """Item do HTC OS (server/hub.js catalogForClient) na forma que o agente já recebe do catalog_items.
+    Lista fechada de campos: nada de custo nem fornecedor (o HTC OS também não manda)."""
     titulos = [item.get(f"title_{lang}"), item.get("title_en"), *(item.get(f"title_{x}") for x in IDIOMAS_TITULO)]
+    descs = [item.get(f"desc_{lang}"), item.get("desc_en"), item.get("desc_pt"), item.get("description")]
+    variantes = [
+        {"sku": v.get("code"), "label": v.get("label"), "capacity": v.get("capacity"),
+         "sell_price_usd": v.get("price_usd"), "price_basis": v.get("pricing"), "duration_hours": v.get("duration_h")}
+        for v in (item.get("variants") or []) if isinstance(v, dict)
+    ]
     return {
         "sku": item.get("code"), "kind": item.get("type"), "name": next((t for t in titulos if t), None),
-        "description": item.get("description"), "location": item.get("emirate"), "duration": item.get("duration"),
-        "capacity": item.get("capacity"), "sell_price_usd": item.get("price_usd"), "price_basis": item.get("unit"),
-        "star_rating": item.get("stars"), "room": item.get("room"), "board": item.get("board"), "photo": item.get("photo"),
+        "description": next((d for d in descs if d), None), "location": item.get("emirate"),
+        "duration": item.get("duration_h", item.get("duration")),
+        "capacity": item.get("capacity"), "sell_price_usd": item.get("price_usd"),
+        "price_basis": item.get("pricing", item.get("unit")), "star_rating": item.get("stars"),
+        "room": item.get("room_type", item.get("room")), "board": item.get("board"),
+        "photo": item.get("image", item.get("photo")), "variants": variantes,
         "source": FONTE_HTC_OS,
     }
 
 
 async def _buscar_htc_os(args: dict[str, Any]) -> list[dict[str, Any]]:
-    itens = await htc_os.catalogo_buscar(args.get("query") or "", type=args.get("kind") or None,
+    itens = await htc_os.catalogo_buscar(args.get("query") or "", type=_kind_htc_os(args.get("kind")),
                                          emirate=args.get("emirate") or None, limit=int(args.get("limit") or 8))
     lang = _idioma(args)
     out = [_do_htc_os(i, lang) for i in itens or []]
