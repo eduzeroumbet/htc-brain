@@ -48,7 +48,7 @@ import secrets
 import subprocess
 import time
 import uuid
-from datetime import date, datetime, timedelta, timezone
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
@@ -100,7 +100,7 @@ _versao: str | None = None
 
 
 def agora() -> datetime:
-    return datetime.now(timezone.utc)
+    return datetime.now(UTC)
 
 
 def enabled() -> bool:
@@ -207,7 +207,7 @@ def montar_evento(tipo: str, lead: dict[str, Any], *, event_id: str | None = Non
         "travel": _viagem(lead),
         "referral": referral,
         "utm": utm,
-        "at": (at or agora()).astimezone(timezone.utc).isoformat().replace("+00:00", "Z"),
+        "at": (at or agora()).astimezone(UTC).isoformat().replace("+00:00", "Z"),
     }
     if tipo in ("handoff", "human_request"):
         h = handoff or {}
@@ -632,7 +632,7 @@ def _itens(dados: Any) -> list[dict[str, Any]] | None:
     return [i for i in dados if isinstance(i, dict)]
 
 
-async def catalogo_buscar(q: str | None, type: str | None = None, emirate: str | None = None,  # noqa: A002 — nome do contrato
+async def catalogo_buscar(q: str | None, type: str | None = None, emirate: str | None = None,
                           limit: int = 8) -> list[dict[str, Any]] | None:
     """Busca no catálogo do HTC OS. Lista de itens (pode ser vazia) ou None em erro/desligado. Cache de 60 s por busca igual."""
     if not enabled():
@@ -690,7 +690,7 @@ def versao() -> str:
         _versao = get_settings().app_version.strip()
         if not _versao:
             try:
-                r = subprocess.run(["git", "rev-parse", "--short", "HEAD"], capture_output=True, text=True, timeout=5,
+                r = subprocess.run(["git", "rev-parse", "--short", "HEAD"], check=False, capture_output=True, text=True, timeout=5,
                                    cwd=Path(__file__).resolve().parents[2])
                 _versao = r.stdout.strip() if r.returncode == 0 else ""
             except Exception:  # noqa: BLE001 — imagem sem git
@@ -707,7 +707,7 @@ def montar_heartbeat(version: str, outbox_pending: int | None, last_message_at: 
                      at: datetime | None = None) -> dict[str, Any]:
     """Sinal de vida no contrato do hub: sem event_id nem contato."""
     def z(d: datetime) -> str:
-        return d.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+        return d.astimezone(UTC).isoformat().replace("+00:00", "Z")
     return {"event": "heartbeat", "source": SOURCE, "at": z(at or agora()), "version": version,
             "outbox_pending": outbox_pending, "last_message_at": z(last_message_at) if last_message_at else None}
 

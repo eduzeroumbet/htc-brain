@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import secrets
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any
 
 import httpx
@@ -297,7 +297,7 @@ async def test_memoria_lenta_nao_segura_alem_do_timeout(htc: HTC, monkeypatch: p
 # ───────────────────────── heartbeat ─────────────────────────
 
 async def test_heartbeat_monta_o_payload(htc: HTC, monkeypatch: pytest.MonkeyPatch, token: str) -> None:
-    ultima = datetime(2026, 12, 20, 14, 30, 5, tzinfo=timezone.utc)
+    ultima = datetime(2026, 12, 20, 14, 30, 5, tzinfo=UTC)
     sqls: list[str] = []
 
     async def fetchrow(sql: str, *a: Any) -> dict[str, Any] | None:
@@ -305,7 +305,7 @@ async def test_heartbeat_monta_o_payload(htc: HTC, monkeypatch: pytest.MonkeyPat
         return {"n": 3} if "htc_os_outbox" in sql else {"created_at": ultima}
 
     monkeypatch.setattr(db, "fetchrow", fetchrow)
-    monkeypatch.setattr(htc_os, "agora", lambda: datetime(2026, 12, 20, 15, 0, tzinfo=timezone.utc))
+    monkeypatch.setattr(htc_os, "agora", lambda: datetime(2026, 12, 20, 15, 0, tzinfo=UTC))
     assert await htc_os.heartbeat() == {"ok": True, "heartbeat": True}
     (req,) = htc.requests
     assert str(req.url) == "https://htc.example.test/api/hub/ingest"

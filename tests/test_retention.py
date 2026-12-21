@@ -5,7 +5,7 @@ from __future__ import annotations
 import gzip
 import json
 import subprocess
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -14,7 +14,7 @@ import pytest
 from brain.core import db, retention
 from brain.settings import Settings
 
-AGORA = datetime(2026, 12, 20, 0, 30, tzinfo=timezone.utc)
+AGORA = datetime(2026, 12, 20, 0, 30, tzinfo=UTC)
 ANTIGO = AGORA - timedelta(days=120)
 
 

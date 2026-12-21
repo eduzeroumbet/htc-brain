@@ -23,6 +23,9 @@ RUN pip install --upgrade pip && pip install -e . 2>/dev/null || pip install \
       "httpx>=0.27" "pyyaml>=6.0" "jinja2>=3.1" "weasyprint>=62" "langfuse>=2.50" \
       "cryptography>=42" "python-multipart>=0.0.9" "aiosmtplib>=3.0" "aioimaplib>=1.1" "structlog>=24.1"
 
+# AWS CLI v1 (retenção de 90 dias: aws s3 cp + s3api head-object; credenciais pelo papel da instância via IMDS)
+RUN pip install "awscli>=1.33"
+
 COPY brain ./brain
 COPY config ./config
 COPY prompts ./prompts
