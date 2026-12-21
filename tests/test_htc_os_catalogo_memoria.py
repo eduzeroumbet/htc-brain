@@ -363,3 +363,14 @@ def test_item_no_formato_real_do_htc_os():
     assert pt["variants"][0]["sku"] == "TKT00024" and pt["variants"][0]["sell_price_usd"] == 60
     assert _do_htc_os(real, "ar")["name"] == "برج خليفة" and _do_htc_os(real, "ar")["description"] == "Level 148."
     assert _kind_htc_os("experience") is None and _kind_htc_os("hotel") == "hotel" and _kind_htc_os("insurance") == "seguro"
+
+
+def test_prompt_do_consultor_preco_null_e_variantes():
+    """Item do HTC OS sem preço (sell_price_usd null) vai para a equipe, sem estimativa; variante pelo nº de pessoas."""
+    from pathlib import Path
+    texto = (Path(__file__).resolve().parents[1] / "prompts" / "consultant.md").read_text(encoding="utf-8")
+    paragrafo = next(p for p in texto.split("\n\n") if p.startswith("O catálogo (`search_catalog`) traz a Price List 2026"))
+    assert "sem `sell_price_usd` (null), não diga valor nenhum nem estime" in paragrafo
+    assert "a equipe confirma o valor e chame `ask_team` com o item e o que o cliente pediu" in paragrafo
+    assert "Quando o item tiver `variants`, use o preço da variante" in paragrafo
+    assert "IA" not in paragrafo.split()
