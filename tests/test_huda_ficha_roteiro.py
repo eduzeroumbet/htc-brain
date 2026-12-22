@@ -141,8 +141,8 @@ def test_prompt_ajustes_do_teste_real_22_12() -> None:
     assert "junte no máximo dois essenciais na mesma pergunta" in descoberta
     assert ("Não prometa cortesia, brinde, upgrade ou decoração \"sem custo\" que não esteja no catálogo ou na base de "
             "conhecimento; ofereça como pedido especial que a equipe confirma.") in postura
-    assert ("Antes de saber as datas, não afirme qual é o melhor mês; fale da época só depois que o cliente disser "
-            "quando vem.") in postura
+    assert ("Antes de o cliente informar o mês ou as datas, não mencione meses específicos, clima sazonal, alta "
+            "temporada, feriados, lotação ou urgência de reserva. Depois disso, fale apenas da época da viagem dele.") in postura
 
 
 def test_trip_options_liberada_para_a_consultora() -> None:
