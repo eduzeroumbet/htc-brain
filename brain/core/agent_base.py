@@ -294,6 +294,7 @@ class BaseAgent:
                         out.append(block.text)
                     elif isinstance(block, ToolUseBlock):
                         res.tool_calls.append(block.name)
+                        out.clear()   # narração antes da ferramenta é interna; só o texto após a última vai ao cliente
             elif isinstance(msg, ResultMessage):
                 res.cost_usd = float(msg.total_cost_usd or 0)
                 res.session_id = msg.session_id
