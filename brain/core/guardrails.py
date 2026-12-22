@@ -108,7 +108,7 @@ def _is_narration(chunk: str) -> bool:
 # Parágrafo que começa assim sai inteiro. "Next:" só como rótulo no início ("Próximo passo é escolher o hotel" fica).
 _REPORT_PARA_RX = re.compile(
     rf"^{_EDGE_MD}("
-    r"[✓✔✅☑]\ufe0f?[\s*_]*\S"
+    r"[✓✔✅☑]\ufe0f?[\s*_]*(response|reply|message|lead|updated|sent|resposta|mensagem|respuesta|ficha|proposal|escalat)"
     r"|(response|reply|message) sent\b|(lead|lead profile) updated\b|updated lead\b"
     r"|resposta enviada\b|lead atualizado\b|ficha atualizada\b|respuesta enviada\b|lead actualizado\b"
     r"|waiting for (the )?client\b|aguardando (o )?cliente\b|esperando (al|a la|el) cliente\b"
@@ -238,3 +238,21 @@ def tool_denied(tool_name: str, allowed: Iterable[str], denied: Iterable[str] = 
     if tool_name in set(denied):
         return f"Ferramenta {tool_name} bloqueada neste atendimento (mensagem marcada como tentativa de manipulação)."
     return None
+
+
+# resposta de espera quando o texto do modelo foi todo descartado ou bloqueado, no idioma do cliente
+_MOMENTO = {
+    "pt": "Um momento, estou verificando isso para você.",
+    "en": "One moment, I'm checking this for you.",
+    "es": "Un momento, lo estoy revisando para ti.",
+    "ar": "لحظة من فضلك، أتحقق من ذلك لك.",
+    "ru": "Одну минуту, уточняю для вас.",
+    "fr": "Un instant, je vérifie cela pour vous.",
+    "de": "Einen Moment, ich prüfe das für Sie.",
+    "it": "Un momento, sto verificando per te.",
+    "hi": "एक क्षण, मैं आपके लिए यह देख रही हूँ।",
+}
+
+
+def holding_reply(lang: str | None) -> str:
+    return _MOMENTO.get((lang or "pt").split("-")[0].lower(), _MOMENTO["en"])

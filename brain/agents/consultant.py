@@ -330,11 +330,11 @@ class ConsultantAgent(BaseAgent):
             return  # decisão de não responder: não vira mensagem
         reply = guardrails.polish_reply(reply)
         if not reply:
-            reply = "Um momento, estou verificando isso para você."
+            reply = guardrails.holding_reply(triage.get("language") or lead.get("language"))
         blocked = guardrails.check_reply(reply)
         if blocked:  # saída validada antes de ir ao cliente: nada de contexto interno, marcadores ou nomes de ferramenta
             log.warning("reply_blocked", reason=blocked, lead=str(lead["id"])[:8], chars=len(reply))
-            reply = "Um momento, estou verificando isso para você."
+            reply = guardrails.holding_reply(triage.get("language") or lead.get("language"))
 
         if result.session_id and result.session_id != conv.get("agent_session_id"):
             await db.execute("UPDATE conversations SET agent_session_id = $2 WHERE id = $1", str(conv["id"]), result.session_id)

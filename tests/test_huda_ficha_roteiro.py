@@ -369,3 +369,16 @@ def test_persona_sa_e_huda() -> None:
     persona = markets_config()["SA"]["persona"]
     assert persona["name"] == "هدى" and "هدى" in persona["greeting"]
     assert "Noura" not in json.dumps(persona, ensure_ascii=False) and "نورة" not in persona["greeting"]
+
+
+def test_lista_com_check_para_o_cliente_fica():
+    from brain.core.guardrails import strip_internal_notes
+    t = "Seu roteiro inclui:\n\n✅ Hotel 5 estrelas em Downtown\n✅ Safári no deserto"
+    assert strip_internal_notes(t) == t
+
+
+def test_resposta_de_espera_no_idioma_do_cliente():
+    from brain.core.guardrails import holding_reply
+    assert holding_reply("en").startswith("One moment")
+    assert holding_reply("pt-BR").startswith("Um momento")
+    assert holding_reply("xx").startswith("One moment")
