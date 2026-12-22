@@ -3,7 +3,8 @@
 search_catalog e get_item consultam primeiro o catálogo do HTC OS (fonte única, integrations/htc_os.py); HTC OS desligado,
 com erro ou sem resultado → catalog_items local (reserva). Cada item leva "source": "htc_os" | "local_fallback".
 Do HTC OS só passam os campos de venda (_do_htc_os, lista fechada): nunca custo, net_price nem fornecedor.
-trip_options lê os roteiros-modelo do HTC OS (_opcao, lista fechada de campos); sem HTC OS → {"available": false}.
+trip_options lê os roteiros-modelo do HTC OS (_opcao, lista fechada de campos; limit padrão 3, máx 6;
+até 2 highlights por item, sem campos nulos); sem HTC OS → {"available": false}.
 """
 from __future__ import annotations
 
@@ -124,6 +125,17 @@ CAMPOS_OPCAO = ("id", "name", "profile", "profile_en", "nights", "pax_hint", "de
                 "estimate_basis", "days")
 CAMPOS_DIA = ("day", "items")
 CAMPOS_ITEM_DIA = ("code", "type", "title", "emirate", "start", "end", "duration_h", "price_usd", "pricing", "highlights")
+# retorno enxuto (teste real: ~230 mil tokens de entrada por resposta): poucas opções, até 2 highlights por item, sem nulos
+LIMITE_OPCOES_PADRAO = 3
+LIMITE_OPCOES_MAX = 6
+MAX_HIGHLIGHTS = 2
+
+
+def _item_dia(i: dict[str, Any]) -> dict[str, Any]:
+    out = {k: i.get(k) for k in CAMPOS_ITEM_DIA if i.get(k) is not None}
+    if isinstance(out.get("highlights"), list):
+        out["highlights"] = out["highlights"][:MAX_HIGHLIGHTS]
+    return out
 
 
 def _opcao(o: dict[str, Any]) -> dict[str, Any]:
@@ -132,23 +144,33 @@ def _opcao(o: dict[str, Any]) -> dict[str, Any]:
     for d in o.get("days") or []:
         if not isinstance(d, dict):
             continue
-        itens = [{k: i.get(k) for k in CAMPOS_ITEM_DIA} for i in (d.get("items") or []) if isinstance(i, dict)]
+        itens = [_item_dia(i) for i in (d.get("items") or []) if isinstance(i, dict)]
         dias.append({"day": d.get("day"), "items": itens})
     out["days"] = dias
     return out
 
 
-@tool("trip_options", "Roteiros-modelo da High Class (Dubai e Abu Dhabi) com dia a dia, itens reais do catálogo, preço por item e estimativa total; leia antes de propor um roteiro e adapte ao cliente.", {"profile": str, "nights": int, "language": str})
+def _limite(valor: Any) -> int:
+    try:
+        n = int(valor or 0)
+    except (TypeError, ValueError):
+        n = 0
+    return min(n, LIMITE_OPCOES_MAX) if n > 0 else LIMITE_OPCOES_PADRAO
+
+
+@tool("trip_options", "Roteiros-modelo da High Class (Dubai e Abu Dhabi) com dia a dia, itens reais do catálogo, preço por item e estimativa total; leia antes de propor um roteiro e adapte ao cliente. limit = nº de roteiros (padrão 3, máx 6); cada item traz no máximo 2 highlights e só os campos preenchidos.", {"profile": str, "nights": int, "language": str, "limit": int})
 async def trip_options(args: dict[str, Any]) -> dict[str, Any]:
     try:
         noites = int(args.get("nights") or 0) or None
     except (TypeError, ValueError):
         noites = None
+    limite = _limite(args.get("limit"))
     dados = await htc_os.opcoes_viagem(profile=args.get("profile") or None, nights=noites,
-                                       lang=str(args.get("language") or "").split("-")[0].strip().lower() or None)
+                                       lang=str(args.get("language") or "").split("-")[0].strip().lower() or None,
+                                       limit=limite)
     if dados is None:
         return ok({"available": False})
-    opcoes = [_opcao(o) for o in dados.get("options") or [] if isinstance(o, dict)]
+    opcoes = [_opcao(o) for o in dados.get("options") or [] if isinstance(o, dict)][:limite]
     total = dados.get("total")
     return ok({"available": True, "total": total if isinstance(total, int) else len(opcoes), "options": opcoes})
 
