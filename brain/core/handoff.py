@@ -4,7 +4,7 @@ Gatilhos: human_request, proposal, payment, complaint, dsar (acesso, exclusão o
 - detectar(): frase-chave inteira em pt, en, es, ar (normalizada como em consent.normalizar) + classificação da triagem
   (intenção e probabilidades do Jev; Haiku no fallback). Proposta e pagamento exigem o modelo: palavra solta não abre transbordo.
 - registrar(): um evento por (conversa, gatilho) enquanto estiver na fila; repetição só soma occurrence_count.
-- alertar(): e-mail e/ou WhatsApp interno (HANDOFF_ALERT_*). Falha de canal nunca sobe para o atendimento: fica em
+- alertar(): e-mail e/ou WhatsApp interno (HANDOFF_ALERT_*; vazio = CEO_EMAIL/CEO_WHATSAPP). Falha de canal nunca sobe para o atendimento: fica em
   last_alert_error e a varredura tenta de novo. Envio na hora + varredura a cada 60 s = alerta em até 1 minuto.
 - varrer(): marca atendido quando um humano escreveu na conversa, reenvia alertas pendentes e escala o que venceu o SLA.
 - metricas_camada0(): fila aberta, maior espera, tempo médio e % dentro do SLA (24 h e 7 dias).
@@ -22,7 +22,7 @@ from brain.channels import email as email_ch
 from brain.channels import whatsapp_phone, whatsapp_send
 from brain.core import consent, db
 from brain.integrations import htc_os
-from brain.settings import get_settings, handoff_config
+from brain.settings import ceo_whatsapp_valido, get_settings, handoff_config
 
 log = structlog.get_logger(__name__)
 
@@ -238,10 +238,14 @@ def _lista(valor: str) -> list[str]:
 
 
 def destinos(escalonamento: bool = False) -> dict[str, list[str]]:
+    """Escalonamento: HANDOFF_ESCALATION_* → HANDOFF_ALERT_* → CEO. Alerta: HANDOFF_ALERT_* → CEO.
+    Reserva do CEO: CEO_EMAIL no e-mail; CEO_WHATSAPP no WhatsApp só se for E.164 válido (placeholder fica de fora)."""
     s = get_settings()
     email = _lista(s.handoff_escalation_email_to) if escalonamento else []
     wa = _lista(s.handoff_escalation_whatsapp_to) if escalonamento else []
-    return {"email": email or _lista(s.handoff_alert_email_to), "whatsapp": wa or _lista(s.handoff_alert_whatsapp_to)}
+    ceo_wa = [s.ceo_whatsapp.strip()] if ceo_whatsapp_valido(s.ceo_whatsapp) else []
+    return {"email": email or _lista(s.handoff_alert_email_to) or _lista(s.ceo_email),
+            "whatsapp": wa or _lista(s.handoff_alert_whatsapp_to) or ceo_wa}
 
 
 def canais() -> tuple[list[str], bool]:

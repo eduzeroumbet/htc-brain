@@ -9,7 +9,6 @@ alerts   → WhatsApp do CEO
 from __future__ import annotations
 
 import asyncio
-import re
 import time
 from typing import Any
 
@@ -17,7 +16,7 @@ import structlog
 
 from brain.channels import dispatch, email as email_ch, whatsapp_send
 from brain.core import bus, consent, db, descadastro, guardrails, handoff, registry, retry
-from brain.settings import escalation_config, get_settings
+from brain.settings import ceo_whatsapp_valido, escalation_config, get_settings
 
 log = structlog.get_logger(__name__)
 GROUP = "brain"
@@ -230,13 +229,8 @@ async def handle_task(task: dict[str, Any]) -> None:
         await bus.publish(bus.TASKS, {"agent": "paid_media", "task": "optimize"})
 
 
-_E164_RX = re.compile(r"^\+?[1-9]\d{7,14}$")   # E.164: só dígitos depois do +, 8 a 15 dígitos
 CEO_WA_LOG_EVERY_S = 3600
 _ceo_wa_logged_at: float | None = None
-
-
-def ceo_whatsapp_valido(numero: str | None) -> bool:
-    return bool(_E164_RX.match((numero or "").strip()))
 
 
 async def handle_alert(alert: dict[str, Any]) -> None:
@@ -352,7 +346,8 @@ async def _supervise(stream: str, handler, consumer: str) -> None:
 
 async def run_workers() -> list[asyncio.Task]:
     """Sobe os consumidores supervisionados. Vários consumidores de inbound para responder em paralelo."""
-    specs = [*((bus.INBOUND, handle_inbound, f"inbound-{i}") for i in range(4)),
+    n_inbound = max(1, get_settings().inbound_workers)
+    specs = [*((bus.INBOUND, handle_inbound, f"inbound-{i}") for i in range(n_inbound)),
              *((bus.TASKS, handle_task, f"tasks-{i}") for i in range(2)),
              (bus.OUTBOUND, dispatch, "outbound-0"), (bus.ALERTS, handle_alert, "alerts-0")]
     tasks = [asyncio.create_task(_supervise(*spec), name=f"worker:{spec[2]}") for spec in specs]

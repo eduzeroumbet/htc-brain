@@ -1,6 +1,7 @@
 """Configuração central: lê .env e os YAML de config/."""
 from __future__ import annotations
 
+import re
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
@@ -116,6 +117,9 @@ class Settings(BaseSettings):
     handoff_alert_max_attempts: int = Field(5, alias="HANDOFF_ALERT_MAX_ATTEMPTS")
     handoff_alert_timeout_s: float = Field(10.0, alias="HANDOFF_ALERT_TIMEOUT_SECONDS")
 
+    # consumidores do stream inbound (brain/core/orchestrator.py): mensagens de clientes atendidas em paralelo
+    inbound_workers: int = Field(8, alias="INBOUND_WORKERS")
+
     # CEO
     ceo_whatsapp: str = Field("", alias="CEO_WHATSAPP")
     ceo_email: str = Field("", alias="CEO_EMAIL")
@@ -161,6 +165,14 @@ class Settings(BaseSettings):
 @lru_cache
 def get_settings() -> Settings:
     return Settings()  # type: ignore[call-arg]
+
+
+_E164_RX = re.compile(r"^\+?[1-9]\d{7,14}$")   # E.164: só dígitos depois do +, 8 a 15 dígitos
+
+
+def ceo_whatsapp_valido(numero: str | None) -> bool:
+    """Número E.164 utilizável (placeholder como +9715XXXXXXXX ou malformado = False). Usado pelo orquestrador e pelo transbordo."""
+    return bool(_E164_RX.match((numero or "").strip()))
 
 
 def _load_yaml(path: Path) -> dict[str, Any]:
