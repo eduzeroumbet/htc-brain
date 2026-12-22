@@ -3,7 +3,9 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import time
+import unicodedata
 from typing import Any
 
 import structlog
@@ -85,8 +87,24 @@ FICHA_VALOR_MAX = 120          # cada valor vindo do lead entra cortado e neutra
 FICHA_MAX_PERGUNTAS = 3        # perguntas de descoberta antes de mostrar o rascunho de roteiro
 
 
+# chaves da linha "Ficha:" que o modelo traduziu no teste real (22/12/2026) → chave em português
+FICHA_CHAVES = {
+    "cuando": "quando", "when": "quando", "date": "quando",
+    "noches": "noites", "nights": "noites",
+    "edades": "idades", "ages": "idades",
+    "profile": "perfil",
+    "intereses": "interesses", "interests": "interesses",
+    "hospedaje": "hotel", "alojamiento": "hotel", "accommodation": "hotel",
+    "origen": "origem", "origin": "origem",
+    "ciudades": "cidades", "cities": "cidades",
+}
+# valor que conta como "ainda não sabe"
+FICHA_VAZIOS = {"...", "…", "?", "-", "falta", "tbd", "n/a", "no especificado", "no informado", "por confirmar"}
+
+
 def _ficha_notas(notes: Any) -> dict[str, str]:
-    """Linha única "Ficha: quando=...; noites=...; ..." em lead.notes → {chave: valor} (chaves em minúsculas)."""
+    """Linha única "Ficha: quando=...; noites=...; ..." em lead.notes → {chave: valor} (chaves em minúsculas, traduzidas
+    para o português por FICHA_CHAVES; valores de FICHA_VAZIOS contam como vazio)."""
     for linha in str(notes or "").splitlines():
         linha = linha.strip()
         if linha.lower().startswith("ficha:"):
@@ -94,10 +112,28 @@ def _ficha_notas(notes: Any) -> dict[str, str]:
             for parte in linha[6:].split(";"):
                 k, sep, v = parte.partition("=")
                 k, v = k.strip().lower(), v.strip()
-                if sep and k and v and v not in ("...", "…", "?", "-"):
+                k = FICHA_CHAVES.get(k, k)
+                if sep and k and v and v.lower() not in FICHA_VAZIOS:
                     campos[k] = v
             return campos
     return {}
+
+
+def _sem_acento(texto: Any) -> str:
+    return "".join(c for c in unicodedata.normalize("NFD", str(texto or "")) if unicodedata.category(c) != "Mn").lower()
+
+
+# sinal de compra na mensagem atual (comparado sem acento e em minúsculas; termos de várias palavras por trecho)
+SINAIS_COMPRA = ("fechar", "fecho", "reservar", "quero fechar", "como faco para fechar", "gostei", "vamos fazer", "book",
+                 "booking", "close the deal", "how do i book", "lets do it", "let's do it", "let’s do it", "sounds great", "cerrar", "contratar",
+                 "quiero reservar", "me gusta", "احجز", "حجز", "نحجز", "забронировать", "бронь")
+# latinos como palavra inteira ("book" não casa com "facebook"); árabe e russo como trecho (artigo/sufixo colados: "الحجز")
+_SINAIS_COMPRA_RX = re.compile("|".join(
+    rf"(?<!\w){re.escape(_sem_acento(s))}(?!\w)" if s.isascii() else re.escape(_sem_acento(s)) for s in SINAIS_COMPRA))
+
+
+def _sinal_compra(mensagem: Any) -> bool:
+    return bool(_SINAIS_COMPRA_RX.search(_sem_acento(mensagem)))
 
 
 def _valor_ficha(v: Any) -> str:
@@ -110,9 +146,17 @@ def _perguntas_feitas(historico: list[dict[str, Any]]) -> int:
                and "?" in str(h.get("body") or ""))
 
 
-def ficha_viagem(lead: dict[str, Any], historico: list[dict[str, Any]], intent: str | None = None) -> str:
+FICHA_PRECO = ("preço: só estimate_usd de trip_options (dizendo a base) ou preço de item do catálogo nesta conversa; nunca faixa "
+               "'X a Y' nem valor de cabeça; trip_options indisponível = sem valor, a equipe confirma na proposta")
+FICHA_SINAL_COMPRA = ("orientação: sinal de compra: chame promise_proposal NESTA resposta com o que já sabe (o mês basta, sem pedir "
+                      "semana nem dia exato) e diga o prazo de 30 minutos; contato só se o canal não tiver (webchat: peça e-mail "
+                      "ou WhatsApp depois de registrar)")
+
+
+def ficha_viagem(lead: dict[str, Any], historico: list[dict[str, Any]], intent: str | None = None, mensagem: str = "") -> str:
     """Bloco "[ficha da viagem: uso interno]": o que já se sabe e o que falta dos 4 essenciais (quando, quem, perfil,
-    hospedagem/orçamento), complementares, perguntas de descoberta já feitas e a orientação do próximo passo.
+    hospedagem/orçamento), complementares, perguntas de descoberta já feitas, época, regra de preço e a orientação do
+    próximo passo (sinal de compra na mensagem atual = promise_proposal, no lugar da descoberta/rascunho).
     Calculado pelo código a partir do lead e do histórico já carregado. Cliente já em Dubai (in_trip_support) = ""."""
     if intent == "in_trip_support":
         return ""
@@ -141,8 +185,16 @@ def ficha_viagem(lead: dict[str, Any], historico: list[dict[str, Any]], intent: 
         linhas.append("idades das crianças: FALTA")
     linhas += [f"{nome} (complementar): {valor or 'não sabe'}" for nome, valor in complementares]
     linhas.append(f"perguntas_de_descoberta_feitas={n}")
+    if quando:
+        linhas.append(f"época: fale só da época da viagem dele ({quando})")
+    else:
+        linhas.append("época: o cliente ainda não disse quando viaja; não cite mês, estação, clima, alta temporada, feriado "
+                      "nem a data de hoje nesta resposta")
+    linhas.append(FICHA_PRECO)
     faltam = [nome for nome, valor in essenciais if not valor]
-    if (quando and quem and perfil) or n >= FICHA_MAX_PERGUNTAS:
+    if _sinal_compra(mensagem):
+        linhas.append(FICHA_SINAL_COMPRA)
+    elif (quando and quem and perfil) or n >= FICHA_MAX_PERGUNTAS:
         linhas.append("orientação: a próxima resposta mostra um rascunho de roteiro (leia trip_options antes), sem nova pergunta "
                       "de descoberta; no máximo um ajuste" + ("; sem nível de hotel, assuma 5 estrelas e diga que ajusta" if not hotel else ""))
     elif faltam:
@@ -236,7 +288,7 @@ class ConsultantAgent(BaseAgent):
             notes.append(f"Resposta da equipe: {brief[:4000]}\nVocê tinha ficado de confirmar isso com a equipe. Escreva agora ao cliente, no seu tom e no "
                          "idioma dele, a resposta com essa informação (sem copiar o texto da equipe ao pé da letra se ele não estiver no idioma ou no tom "
                          "da conversa) e um próximo passo concreto. Não diga que a mensagem veio de um painel nem cite processos internos.")
-        ficha = ficha_viagem(lead, history, triage.get("intent"))   # fora dos blocos do cliente; valores neutralizados
+        ficha = ficha_viagem(lead, history, triage.get("intent"), event.get("text", ""))   # fora dos blocos do cliente; valores neutralizados
         user_prompt = (
             f"[contexto] lead_id={lead['id']} conversation_id={conv['id']} canal={event['channel']} mercado={market_code} "
             f"idioma_detectado={triage.get('language')} intent={triage.get('intent')} urgencia={triage.get('urgency')} primeira_mensagem={first_time} "

@@ -4,10 +4,13 @@ search_catalog e get_item consultam primeiro o catálogo do HTC OS (fonte única
 com erro ou sem resultado → catalog_items local (reserva). Cada item leva "source": "htc_os" | "local_fallback".
 Do HTC OS só passam os campos de venda (_do_htc_os, lista fechada): nunca custo, net_price nem fornecedor.
 trip_options lê os roteiros-modelo do HTC OS (_opcao, lista fechada de campos; limit padrão 3, máx 6;
-até 2 highlights por item, sem campos nulos); sem HTC OS → {"available": false}.
+até 2 highlights por item, sem campos nulos); profile normalizado por _perfil_modelo (casal, familia, incentivo, luxo,
+outro; senão sem filtro) e, se a consulta com profile falhar, nova tentativa sem ele; sem HTC OS → {"available": false}.
 """
 from __future__ import annotations
 
+import re
+import unicodedata
 from typing import Any
 
 from brain.core import db
@@ -158,16 +161,49 @@ def _limite(valor: Any) -> int:
     return min(n, LIMITE_OPCOES_MAX) if n > 0 else LIMITE_OPCOES_PADRAO
 
 
-@tool("trip_options", "Roteiros-modelo da High Class (Dubai e Abu Dhabi) com dia a dia, itens reais do catálogo, preço por item e estimativa total; leia antes de propor um roteiro e adapte ao cliente. limit = nº de roteiros (padrão 3, máx 6); cada item traz no máximo 2 highlights e só os campos preenchidos.", {"profile": str, "nights": int, "language": str, "limit": int})
+# perfis aceitos pelo HTC OS em /api/hub/trip-options (outro valor = HTTP 400); texto livre do modelo é normalizado
+PERFIS_HTC_OS = ("casal", "familia", "incentivo", "luxo", "outro")
+_PERFIL_TERMOS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("casal", ("casal", "lua de mel", "honeymoon", "luna de miel", "aniversario", "anniversary", "couple", "pareja",
+               "زوج", "زوجين", "medovyi", "медовый", "пара")),
+    ("familia", ("familia", "family", "kids", "crianca", "criancas", "children", "ninos", "hijos", "عائلة", "أطفال",
+                 "семья", "дети")),
+    ("incentivo", ("incentivo", "incentive", "corporate", "corporativo", "empresa", "mice", "grupo empresa")),
+    ("luxo", ("luxo", "luxury", "lujo", "vip", "iconico", "iconic")),
+)
+
+
+def _sem_acento(texto: Any) -> str:
+    return "".join(c for c in unicodedata.normalize("NFD", str(texto or "")) if unicodedata.category(c) != "Mn").lower().strip()
+
+
+def _perfil_modelo(texto: Any) -> str | None:
+    """Texto livre do modelo ("honeymoon", "family", "casal aniversário") → perfil aceito pelo HTC OS ou None (sem filtro)."""
+    t = _sem_acento(texto)
+    if not t:
+        return None
+    if t in PERFIS_HTC_OS:
+        return t
+    palavras = set(re.findall(r"\w+", t))
+    for perfil, termos in _PERFIL_TERMOS:
+        termos_norm = (_sem_acento(x) for x in termos)        # أطفال e медовый também perdem o diacrítico
+        if any((termo in t) if " " in termo else (termo in palavras) for termo in termos_norm):
+            return perfil
+    return None
+
+
+@tool("trip_options", "Roteiros-modelo da High Class (Dubai e Abu Dhabi) com dia a dia, itens reais do catálogo, preço por item e estimativa total; leia antes de propor um roteiro e adapte ao cliente. profile = casal, familia, incentivo, luxo ou outro (texto livre é normalizado para um desses; sem correspondência = sem filtro). limit = nº de roteiros (padrão 3, máx 6); cada item traz no máximo 2 highlights e só os campos preenchidos.", {"profile": str, "nights": int, "language": str, "limit": int})
 async def trip_options(args: dict[str, Any]) -> dict[str, Any]:
     try:
         noites = int(args.get("nights") or 0) or None
     except (TypeError, ValueError):
         noites = None
     limite = _limite(args.get("limit"))
-    dados = await htc_os.opcoes_viagem(profile=args.get("profile") or None, nights=noites,
-                                       lang=str(args.get("language") or "").split("-")[0].strip().lower() or None,
-                                       limit=limite)
+    lang = str(args.get("language") or "").split("-")[0].strip().lower() or None
+    perfil = _perfil_modelo(args.get("profile"))
+    dados = await htc_os.opcoes_viagem(profile=perfil, nights=noites, lang=lang, limit=limite)
+    if dados is None and perfil:                   # com perfil falhou: tenta sem filtro antes de dizer indisponível
+        dados = await htc_os.opcoes_viagem(profile=None, nights=noites, lang=lang, limit=limite)
     if dados is None:
         return ok({"available": False})
     opcoes = [_opcao(o) for o in dados.get("options") or [] if isinstance(o, dict)][:limite]
