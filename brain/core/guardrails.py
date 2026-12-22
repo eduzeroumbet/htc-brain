@@ -103,12 +103,34 @@ def _is_narration(chunk: str) -> bool:
     return bool(_CLIENT_TARGET_RX.search(t) and _REPLY_SEND_RX.search(t))
 
 
+# relatório do agente para a equipe (vazou na 4ª rodada de teste, 22/12/2026, com o modelo rápido): "✓ **Response sent to
+# lead** (webchat)", "**Lead updated**, 2 adults...", "Waiting for client to respond...", "Next: once you tell me...".
+# Parágrafo que começa assim sai inteiro. "Next:" só como rótulo no início ("Próximo passo é escolher o hotel" fica).
+_REPORT_PARA_RX = re.compile(
+    rf"^{_EDGE_MD}("
+    r"[✓✔✅☑]\ufe0f?[\s*_]*\S"
+    r"|(response|reply|message) sent\b|(lead|lead profile) updated\b|updated lead\b"
+    r"|resposta enviada\b|lead atualizado\b|ficha atualizada\b|respuesta enviada\b|lead actualizado\b"
+    r"|waiting for (the )?client\b|aguardando (o )?cliente\b|esperando (al|a la|el) cliente\b"
+    r"|(next|próximo passo|siguiente paso)[*_\s]*:)", re.I)
+# "ficha" é termo interno (bloco [ficha da viagem], "ficha framework"); a Huda nunca usa a palavra com o cliente
+_FICHA_RX = re.compile(r"(?<!\w)ficha(?!\w)", re.I)
+# assinatura de commit/modelo (vazou: "Co-Authored-By: Claude Haiku 4.5 <noreply@anthropic.com>"): a linha sai, em qualquer
+# posição. "Claude" sozinho não conta (pode ser o nome do cliente); só nome de modelo ou Anthropic.
+_SIGNATURE_LINE_RX = re.compile(
+    r"(?im)^([ \t*_>]*(co-authored-by|signed-off-by)\s*:|[^\n]*?(noreply@anthropic\.com|\banthropic\b|"
+    r"\bclaude[\s-]*(code|haiku|sonnet|opus|fable|instant|\d)\b))[^\n]*(\n|$)")
+
+
 def strip_internal_notes(text: str) -> str:
     """Tira da resposta os parágrafos que são recado interno (nota para a equipe, citação de ferramenta, narração curta do
-    próprio envio) e, se a primeira linha for essa narração, só essa linha. O resto segue para check_reply; se sobrar algo
-    que ainda vaza, check_reply bloqueia a mensagem inteira."""
-    paras = re.split(r"\n\s*\n", text or "")
-    keep = [p for p in paras if not (_NOTE_PARA_RX.search(p) or _TOOL_CALL_RX.search(p) or _is_narration(p))]
+    próprio envio, relatório do agente sobre envio/CRM/ficha) e as linhas de assinatura de commit/modelo; se a primeira
+    linha for narração do envio, só essa linha. Se nada sobrar, devolve "". O resto segue para check_reply; se sobrar
+    algo que ainda vaza, check_reply bloqueia a mensagem inteira."""
+    t = _SIGNATURE_LINE_RX.sub("", text or "")
+    paras = re.split(r"\n\s*\n", t)
+    keep = [p for p in paras if not (_NOTE_PARA_RX.search(p) or _TOOL_CALL_RX.search(p) or _is_narration(p)
+                                     or _REPORT_PARA_RX.search(p) or _FICHA_RX.search(p))]
     out = "\n\n".join(keep).strip()
     primeira, sep, resto = out.partition("\n")
     if sep and _is_narration(primeira):
@@ -146,12 +168,13 @@ _DASH_RX = re.compile(r"[ \t]*[—–][ \t]*")
 
 
 # interjeição de abertura sozinha seguida de "!", "," ou "." (teste real 22/12/2026: "Perfeito! ..." em toda resposta).
-# Só a palavra isolada: "Claro que sim" e "Great choice" ficam. Pode ter emoji/espaços antes.
+# Só a palavra isolada: "Claro que sim" e "Great choice" ficam. Pode ter emoji/espaços antes. Também com hífen, travessão
+# ou meia-risca entre espaços, ou dois-pontos (4ª rodada: "Perfect - theme parks..."); "Super-rico" fica.
 INTERJEICOES = ("Perfeito", "Perfeita", "Ótimo", "Ótima", "Otimo", "Excelente", "Maravilha", "Show", "Claro", "Perfect", "Great",
                 "Excellent", "Wonderful", "Awesome", "Sure", "Perfecto", "Perfecta", "Genial", "Estupendo", "Super", "Prima",
                 "Parfait", "Génial", "Отлично", "Прекрасно", "ممتاز", "رائع", "ممتازة", "جميل", "Harika", "Mükemmel")
 _INTERJ_RX = re.compile(r"^([^\w\n]*?)(" + "|".join(sorted(map(re.escape, INTERJEICOES), key=len, reverse=True))
-                        + r")(?!\w)[ \t]*[!,.]+[ \t]*", re.I)
+                        + r")(?!\w)([ \t]*[!,.]+|[ \t]+[-—–][ \t]+|[ \t]*:[ \t]+)[ \t]*", re.I)
 
 
 def _sem_interjeicao(text: str) -> str:
