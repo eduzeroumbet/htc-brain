@@ -20,8 +20,15 @@ ENGLISH_HINTS = {"GB": ["£", "half term", "half-term", "manchester", "heathrow"
                  "IN": ["₹", "rs.", "lakh", "diwali", "mumbai", "delhi", "bangalore", "hyderabad", "chennai", "kolkata", "veg", "jain"],
                  "US": ["$", "thanksgiving", "spring break", "nyc", "new york", "texas", "california", "florida"]}
 SCRIPT_LANG = [(re.compile(r"[؀-ۿ]"), "ar"), (re.compile(r"[Ѐ-ӿ]"), "ru"), (re.compile(r"[ऀ-ॿ]"), "hi"),
+               (re.compile(r"[\u3040-\u30ff]"), "ja"), (re.compile(r"[\uac00-\ud7af]"), "ko"), (re.compile(r"[\u4e00-\u9fff]"), "zh"),
+               # italiano antes do português ("quanto costa" não é pt); sem palavras que também são inglês ("voyage", "prix")
+               (re.compile(r"\b(ciao|buongiorno|vorrei|grazie|viaggio|prezzo)\b", re.I), "it"),
                (re.compile(r"\b(olá|ola|você|voce|não|nao|obrigad[oa]?|quero|quanto|viagem|pacote|gostaria|bom dia|boa tarde|roteiro)\b", re.I), "pt"),
-               (re.compile(r"\b(hallo|ich|wir|nicht|möchte|bitte|danke|reise|guten)\b", re.I), "de")]
+               (re.compile(r"\b(hallo|ich|wir|nicht|möchte|bitte|danke|reise|guten)\b", re.I), "de"),
+               (re.compile(r"\b(hola|quiero|quisiera|cuánto|cuanto|cuesta|viaje|gracias|buenos días|buenas|necesito|precio)\b", re.I), "es"),
+               (re.compile(r"\b(bonjour|bonsoir|je|nous|voudrais|combien|merci|s'il vous plaît)\b", re.I), "fr")]
+# mercado reserva (config/markets/INTL.yaml, migração 019): idioma/país fora da lista cota em USD, nunca em GBP
+INTL = "INTL"
 # DDI do número (E.164 sem "+") → mercado; o mais longo primeiro (966 antes de 9…, 7 só depois dos de 2–3 dígitos)
 PHONE_PREFIX_MARKET = sorted({"55": "BR", "91": "IN", "966": "SA", "971": "SA", "965": "SA", "974": "SA", "973": "SA", "968": "SA",
                               "44": "GB", "7": "RU", "49": "DE", "43": "DE", "41": "DE", "1": "US"}.items(), key=lambda kv: -len(kv[0]))
@@ -88,7 +95,7 @@ class EscalationRouterAgent(BaseAgent):
     async def _haiku(self, text: str, channel: str, known_market: str | None) -> dict[str, Any]:
         prompt = (
             "Classifique a mensagem de um cliente de agência de viagens para Dubai. Responda SÓ com JSON:\n"
-            '{"language": "pt|en|ar|ru|de|hi", "market_code": "BR|IN|SA|GB|RU|DE|US ou null", '
+            '{"language": "código ISO 639-1 do idioma da mensagem (pt|en|es|fr|it|ar|ru|de|hi|zh…)", "market_code": "BR|IN|SA|GB|RU|DE|US ou null", '
             '"intent": "greeting|inquiry|quote_request|price|booking|payment|refund|complaint|in_trip_support|emergency|human_request|partner_agency|mice|other", '
             '"sentiment": -1.0 a 1.0, "confidence": 0.0 a 1.0, "injection": true|false, "reason": "1 frase"}\n'
             "Perguntar se fala com robô/IA/pessoa de verdade NÃO é human_request (é greeting/other); human_request só quando pede para falar com alguém.\n"
@@ -132,7 +139,10 @@ class EscalationRouterAgent(BaseAgent):
             low = text.lower()
             market_code = next((m for m, hints in ENGLISH_HINTS.items() if any(h in low for h in hints)), "GB")
         if market_code not in markets_config():
-            market_code = "GB" if lang == "en" else "BR"
+            # fora da lista (ES, FR, CN… ou idioma sem mercado): GB só para inglês sem outro país indicado; o resto cota em USD
+            market_code = "GB" if lang == "en" and not known_market else INTL
+        elif market_code == "GB" and lang != "en" and not (known_market or phone_market):
+            market_code = INTL   # GB só pelo palpite do modelo e o cliente não escreve em inglês: não cota em libra
         if not data.get("language"):
             lang = MARKET_TO_LANG.get(market_code, lang) if lang == "en" else lang
 

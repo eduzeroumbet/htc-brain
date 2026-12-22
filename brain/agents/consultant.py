@@ -81,6 +81,10 @@ async def memoria_htc_os(lead: dict[str, Any]) -> str:
             + guardrails.untrusted("fonte", "\n".join(linhas), MEMORIA_MAX_CHARS + 600))
 
 
+# humano acionado e ainda ausente: a Huda segue atendendo, mas a frase ao cliente é natural e não promete o que não foi pedido
+HANDOFF_PENDING_NOTE = (" humano_acionado_mas_ausente=True (a equipe ainda não respondeu: continue atendendo com o que sabe; não prometa de "
+                        "novo que vai confirmar; se for falar do acompanhamento, diga só que a equipe em Dubai acompanha o pedido, sem "
+                        "'cuidar pessoalmente', recepção ou serviço que o cliente não pediu)")
 RETRY_DELAYS_S = (120, 600)   # falha do agente: nova tentativa da mesma mensagem em 2 min (retry=1) e 10 min (retry=2)
 
 
@@ -166,7 +170,7 @@ class ConsultantAgent(BaseAgent):
             f"[contexto] lead_id={lead['id']} conversation_id={conv['id']} canal={event['channel']} mercado={market_code} "
             f"idioma_detectado={triage.get('language')} intent={triage.get('intent')} urgencia={triage.get('urgency')} primeira_mensagem={first_time} "
             f"vip={bool(lead.get('vip') or flags.get('vip'))} hoje={__import__('datetime').date.today():%d/%m/%Y}"
-            f"{' humano_acionado_mas_ausente=True (a equipe ainda não respondeu: continue atendendo você mesma com o que sabe; não prometa de novo que vai confirmar)' if triage.get('handoff_pending') else ''}\n"
+            f"{HANDOFF_PENDING_NOTE if triage.get('handoff_pending') else ''}\n"
             f"{guardrails.DATA_RULE}\n"
             f"[perfil do lead]\n{guardrails.untrusted('perfil_lead', json.dumps(profile, default=str, ensure_ascii=False), 3000)}\n"
             f"[histórico da conversa — NÃO repita perguntas já feitas nem se apresente de novo]\n{guardrails.untrusted('historico', hist_txt, 12000)}\n"

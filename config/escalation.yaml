@@ -60,7 +60,9 @@ triggers:
     notify_ceo: false
     conditions:
       any:
-        - keywords_any: [falar com uma pessoa, atendente, humano, human, real person, agent please, speak to someone, أريد التحدث مع شخص, موظف, оператор, человек, живой, Mitarbeiter, Mensch]
+        # o roteador procura por trecho: em russo só frases de pedido ("человек" sozinho batia em "для двух человек" = 2 pessoas;
+        # "оператор" em "туроператор"), nunca palavra que aparece em pedido de serviço ou preço
+        - keywords_any: [falar com uma pessoa, atendente, humano, human, real person, agent please, speak to someone, أريد التحدث مع شخص, موظف, с оператором, позовите оператора, с менеджером, менеджера, с человеком, живой человек, живым человеком, Mitarbeiter, Mensch]
         - same_question_repeated_times: 3
     ai_reply_before_handoff: >
       Claro. Passa o contexto para a equipe e diz o horário previsto de resposta (horário de Dubai).
@@ -131,8 +133,9 @@ triggers:
         - lead_followers_gte: 1000000
         - keywords_any: [discrição, discreto, sigilo, sem fotos, no photos, privacy, low profile, segurança pessoal, bodyguard]
     ai_reply_before_handoff: >
-      Confirma o protocolo VIP (sem exposição, meet & greet presencial, canal direto) e segue a
-      conversa normalmente; o caso serve para escalar guia/plantão presencial, não para parar a venda.
+      Diz numa frase natural que a equipe em Dubai acompanha o pedido com discrição e segue a
+      conversa normalmente; não promete recepção, meet & greet, segurança nem atendimento pessoal que
+      o cliente não pediu. O caso serve para escalar guia/plantão presencial, não para parar a venda.
 
   # ───────── consentimento: aberto pelo código (brain/core/consent.py), não pelo roteador; a conversa segue com a IA ─────────
   - id: consent_review

@@ -203,6 +203,8 @@ def settings(monkeypatch: pytest.MonkeyPatch) -> Settings:
     monkeypatch.setenv("HANDOFF_ALERT_WHATSAPP_TO", "+971500000099")
     monkeypatch.setenv("HANDOFF_ESCALATION_EMAIL_TO", "supervisao@teste.invalid")
     monkeypatch.setenv("HANDOFF_ESCALATION_WHATSAPP_TO", "")
+    monkeypatch.setenv("CEO_EMAIL", "")         # reserva do CEO fica desligada salvo nos testes que a ligam
+    monkeypatch.setenv("CEO_WHATSAPP", "")
     monkeypatch.setenv("HANDOFF_ALERT_MAX_ATTEMPTS", "5")
     monkeypatch.setenv("HANDOFF_ALERT_TIMEOUT_SECONDS", "0.2")
     s = Settings(_env_file=None)  # type: ignore[call-arg]
@@ -536,9 +538,47 @@ async def test_sem_destinatario_configurado_nao_envia_e_registra(ambiente, setti
     relogio, fake_db, canais = ambiente
     settings.handoff_alert_email_to = ""
     settings.handoff_alert_whatsapp_to = ""
+    settings.ceo_email = ""
+    settings.ceo_whatsapp = ""
     ev = await handoff.registrar(CONV, None, det("human_request"))
     assert await handoff.alertar(ev["id"]) is False
     assert canais.sent == [] and "sem destinatário" in fake_db._ev(ev["id"])["last_alert_error"]
+
+
+def test_destinos_sem_lista_de_alerta_usa_o_ceo(settings: Settings) -> None:
+    """Produção: HANDOFF_ALERT_* vazios e CEO_EMAIL/CEO_WHATSAPP definidos → o alerta vai para o CEO."""
+    settings.handoff_alert_email_to = ""
+    settings.handoff_alert_whatsapp_to = ""
+    settings.handoff_escalation_email_to = ""
+    settings.ceo_email = "ceo@teste.invalid"
+    settings.ceo_whatsapp = "+971500000077"
+    assert handoff.destinos() == {"email": ["ceo@teste.invalid"], "whatsapp": ["+971500000077"]}
+    assert handoff.destinos(escalonamento=True) == {"email": ["ceo@teste.invalid"], "whatsapp": ["+971500000077"]}
+
+
+def test_destinos_whatsapp_do_ceo_placeholder_fica_de_fora(settings: Settings) -> None:
+    settings.handoff_alert_whatsapp_to = ""
+    settings.ceo_whatsapp = "+9715XXXXXXXX"
+    assert handoff.destinos()["whatsapp"] == []
+
+
+def test_destinos_lista_configurada_tem_precedencia_sobre_o_ceo(settings: Settings) -> None:
+    settings.ceo_email = "ceo@teste.invalid"
+    settings.ceo_whatsapp = "+971500000077"
+    assert handoff.destinos() == {"email": ["equipe@teste.invalid"], "whatsapp": ["+971500000099"]}
+    # escalonamento: HANDOFF_ESCALATION_* primeiro, depois a mesma cadeia de reserva
+    assert handoff.destinos(escalonamento=True) == {"email": ["supervisao@teste.invalid"], "whatsapp": ["+971500000099"]}
+
+
+async def test_alerta_sem_lista_chega_ao_email_do_ceo(ambiente, settings: Settings) -> None:
+    relogio, fake_db, canais = ambiente
+    settings.handoff_alert_email_to = ""
+    settings.handoff_alert_whatsapp_to = ""
+    settings.ceo_email = "ceo@teste.invalid"
+    settings.ceo_whatsapp = ""
+    ev = await handoff.registrar(CONV, None, det("human_request"))
+    assert await handoff.alertar(ev["id"]) is True
+    assert [(c, d) for c, d, *_ in canais.sent] == [("email", "ceo@teste.invalid")]
 
 
 async def test_tentativas_tem_teto(ambiente) -> None:
