@@ -301,6 +301,41 @@ def test_falsos_positivos_nao_abrem_transbordo(msg: str, triagem: dict[str, Any]
     assert handoff.detectar(msg, triagem) == []
 
 
+async def _triagem_ru(monkeypatch: pytest.MonkeyPatch, texto: str) -> dict[str, Any]:
+    """Roteador real (palavras-chave de config/escalation.yaml) com Jev desligado e Haiku neutro (intent 'other', p_human 0):
+    só a palavra-chave decide se é pedido de humano."""
+    from brain.agents import escalation_router
+    from brain.agents.escalation_router import EscalationRouterAgent
+
+    async def jev_off(*a: Any, **k: Any) -> None:
+        return None
+
+    async def haiku(self: Any, text: str, channel: str, known_market: str | None) -> dict[str, Any]:
+        return {"market_code": None, "intent": "other", "confidence": 0.9, "urgency": 0.3, "sentiment": 0.0, "p_emergency": 0.0,
+                "p_human": 0.0, "p_severe": 0.0, "p_compliance": 0.0, "p_injection": 0.0, "p_vip": 0.0, "p_dsar": 0.0,
+                "language": None, "engine": "haiku"}
+
+    monkeypatch.setattr(escalation_router.jev, "triage", jev_off)
+    monkeypatch.setattr(EscalationRouterAgent, "_haiku", haiku)
+    router = EscalationRouterAgent.__new__(EscalationRouterAgent)
+    return await router.triage({"channel": "webchat", "channel_user_id": "web-ru-1", "text": texto}, None)
+
+
+async def test_roteador_russo_pedido_de_transfer_nao_e_pedido_de_humano(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Pedido de serviço com 'для двух человек' (= para duas pessoas) não vira pedido de humano (falso positivo de 'человек')."""
+    texto = "Здравствуйте! Нужен трансфер из аэропорта DXB в отель Atlantis The Palm для двух человек. Сколько стоит?"
+    out = await _triagem_ru(monkeypatch, texto)
+    assert out["language"] == "ru" and out["market_code"] == "RU"
+    assert "explicit_request" not in out["triggers"]
+    assert "human_request" not in [d["trigger"] for d in handoff.detectar(texto, out)]
+
+
+async def test_roteador_russo_pedido_de_gerente_dispara_pedido_de_humano(monkeypatch: pytest.MonkeyPatch) -> None:
+    out = await _triagem_ru(monkeypatch, "Можно поговорить с менеджером?")
+    assert out["language"] == "ru"
+    assert "explicit_request" in out["triggers"]   # gatilho de pedido de humano (config/handoff.yaml human_request ↔ explicit_request)
+
+
 @pytest.mark.parametrize("msg, lang", [
     ("Quero fazer uma reclamação", "pt"),
     ("I want to make a complaint about the driver", "en"),
