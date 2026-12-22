@@ -132,8 +132,16 @@ _SINAIS_COMPRA_RX = re.compile("|".join(
     rf"(?<!\w){re.escape(_sem_acento(s))}(?!\w)" if s.isascii() else re.escape(_sem_acento(s)) for s in SINAIS_COMPRA))
 
 
+# negação logo antes do termo ("não gostei", "no me gusta", "don't book") não é sinal de compra
+_NEGACAO_RX = re.compile(r"(?<!\w)(nao|nem|no|not|dont|don't|never|nunca|ainda nao|не|لا|لن)\s+(\w+\s+)?$")
+
+
 def _sinal_compra(mensagem: Any) -> bool:
-    return bool(_SINAIS_COMPRA_RX.search(_sem_acento(mensagem)))
+    txt = _sem_acento(mensagem)
+    for m in _SINAIS_COMPRA_RX.finditer(txt):
+        if not _NEGACAO_RX.search(txt[:m.start()]):
+            return True
+    return False
 
 
 def _valor_ficha(v: Any) -> str:
@@ -288,7 +296,7 @@ class ConsultantAgent(BaseAgent):
             notes.append(f"Resposta da equipe: {brief[:4000]}\nVocê tinha ficado de confirmar isso com a equipe. Escreva agora ao cliente, no seu tom e no "
                          "idioma dele, a resposta com essa informação (sem copiar o texto da equipe ao pé da letra se ele não estiver no idioma ou no tom "
                          "da conversa) e um próximo passo concreto. Não diga que a mensagem veio de um painel nem cite processos internos.")
-        ficha = ficha_viagem(lead, history, triage.get("intent"), event.get("text", ""))   # fora dos blocos do cliente; valores neutralizados
+        ficha = ficha_viagem(lead, history, triage.get("intent"), "" if brief else event.get("text", ""))   # fora dos blocos do cliente; valores neutralizados
         user_prompt = (
             f"[contexto] lead_id={lead['id']} conversation_id={conv['id']} canal={event['channel']} mercado={market_code} "
             f"idioma_detectado={triage.get('language')} intent={triage.get('intent')} urgencia={triage.get('urgency')} primeira_mensagem={first_time} "

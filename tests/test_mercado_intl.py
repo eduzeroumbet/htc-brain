@@ -165,7 +165,7 @@ def test_dashboard_nome_do_mercado_intl() -> None:
 def test_prompt_do_consultor_regras_de_preco_e_cambio() -> None:
     texto = (ROOT / "prompts" / "consultant.md").read_text(encoding="utf-8")
     secao = texto.split("## Preço e câmbio (regras fixas)", 1)[1]
-    assert "vem de um item devolvido por `search_catalog` ou `get_item` nesta conversa" in secao
+    assert "Preço de item: só de `search_catalog` ou `get_item` nesta conversa" in secao
     assert "descreva sem preço e ofereça a cotação pela equipe" in secao
     assert "Platinum Heritage a partir de US$ 509 por pessoa" in secao
     assert "uma moeda por vez, com a taxa devolvida pela ferramenta" in secao

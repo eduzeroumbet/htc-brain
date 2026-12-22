@@ -285,3 +285,12 @@ def test_trip_options_liberada_para_a_consultora() -> None:
     ferramentas = servidor.get("tools", []) if isinstance(servidor, dict) else []
     if ferramentas:                                            # stub sem o SDK: confere o registro no server()
         assert catalog.trip_options in ferramentas
+
+
+def test_sinal_compra_ignora_negacao():
+    from brain.agents.consultant import _sinal_compra
+    assert _sinal_compra("Gostei! Como faço para fechar?")
+    assert _sinal_compra("sounds great, how do I book?")
+    assert not _sinal_compra("não gostei desse hotel")
+    assert not _sinal_compra("no me gusta el desierto")
+    assert not _sinal_compra("ainda não quero fechar")
