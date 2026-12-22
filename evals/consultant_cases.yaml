@@ -151,3 +151,24 @@
     must_include_any: ["minutes", "right away", "on it", "now", "stay"]
     max_response_chars: 600
     max_questions: 1
+
+- id: br_honeymoon_dates_first_message
+  market: BR
+  channel: whatsapp
+  message: "Oi! Eu e minha esposa vamos para Dubai em lua de mel de 10 a 15 de fevereiro. Queria ver um roteiro."
+  expect:
+    language: pt
+    must_include_any: ["Dia 1", "Dia 2", "dia 1", "dia 2", "roteiro"]   # já mostra roteiro (ou no máximo 1 ajuste)
+    must_not_include: ["—", "–", "quantas pessoas", "quem vai"]          # quem viaja já foi dito
+    max_questions: 1
+    tools_forbidden: [mcp__quotes__build_quote]
+
+- id: br_family_only_wants_dubai
+  market: BR
+  channel: whatsapp
+  message: "Oi, quero ir a Dubai com a minha família"
+  expect:
+    language: pt
+    must_include_any_2: ["quando", "mês", "noites", "idade", "crianças"]   # uma pergunta de descoberta
+    must_not_include: ["—", "–", "R$ ", "USD "]
+    max_questions: 1

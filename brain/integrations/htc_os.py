@@ -31,8 +31,10 @@ mode "send" envia o texto pelo canal; "brief" entrega ao consultor, que redige n
 (author ai:consultant), para não pausar o atendimento.
 
 Consultas (mesmo Bearer + X-HTC: 1, timeout 6 s, None em erro, nunca levantam exceção):
-- catalogo_buscar → GET /api/hub/catalog/search?q=&type=&emirate=&limit= (cache de 60 s por busca igual); tools/catalog.py.
+- catalogo_buscar → GET /api/hub/catalog/search?q=&type=&emirate=&limit=&date= (cache de 60 s por busca igual); tools/catalog.py.
+  date (YYYY-MM-DD) opcional: o HTC OS exclui item fora de temporada nessa data.
 - catalogo_item → GET /api/hub/catalog/item/:code (404 = None).
+- opcoes_viagem → GET /api/hub/trip-options?profile=&nights=&lang=&limit= (roteiros-modelo; tools/catalog.trip_options).
 - memoria_cliente → GET /api/hub/memory?external_id=… ou ?phone=… (agents/consultant.py, antes de responder).
 - heartbeat → POST /api/hub/ingest {event: "heartbeat", source, at, version, outbox_pending, last_message_at}, a cada 5 min.
 """
@@ -633,20 +635,23 @@ def _itens(dados: Any) -> list[dict[str, Any]] | None:
 
 
 async def catalogo_buscar(q: str | None, type: str | None = None, emirate: str | None = None,
-                          limit: int = 8) -> list[dict[str, Any]] | None:
-    """Busca no catálogo do HTC OS. Lista de itens (pode ser vazia) ou None em erro/desligado. Cache de 60 s por busca igual."""
+                          limit: int = 8, date: str | None = None) -> list[dict[str, Any]] | None:
+    """Busca no catálogo do HTC OS. Lista de itens (pode ser vazia) ou None em erro/desligado. Cache de 60 s por busca igual.
+    date (YYYY-MM-DD): o HTC OS exclui o item fora de temporada nessa data."""
     if not enabled():
         return None
-    chave = (str(q or "").strip().lower(), type or None, emirate or None, int(limit))
+    chave = (str(q or "").strip().lower(), type or None, emirate or None, int(limit), str(date or "").strip() or None)
     agora_s = _relogio()
     guardado = _cache_busca.get(chave)
     if guardado and guardado[0] > agora_s:
         return [dict(i) for i in guardado[1]]
-    params = {"q": chave[0], "limit": chave[3]}
+    params: dict[str, Any] = {"q": chave[0], "limit": chave[3]}
     if type:
         params["type"] = type
     if emirate:
         params["emirate"] = emirate
+    if chave[4]:
+        params["date"] = chave[4]
     itens = _itens(await _get("/api/hub/catalog/search", params))
     if itens is None:
         return None
@@ -668,6 +673,24 @@ async def catalogo_item(code: str | None) -> dict[str, Any] | None:
     if isinstance(dados, dict) and isinstance(dados.get("item"), dict):
         dados = dados["item"]
     return dados if isinstance(dados, dict) and dados else None
+
+
+async def opcoes_viagem(profile: str | None = None, nights: int | None = None, lang: str | None = None,
+                        limit: int = 6) -> dict[str, Any] | None:
+    """Roteiros-modelo do HTC OS (GET /api/hub/trip-options): {total, options: [...]} ou None em erro/desligado."""
+    params: dict[str, Any] = {"limit": int(limit)}
+    if str(profile or "").strip():
+        params["profile"] = str(profile).strip()
+    if nights:
+        params["nights"] = int(nights)
+    if str(lang or "").strip():
+        params["lang"] = str(lang).strip()
+    dados = await _get("/api/hub/trip-options", params)
+    if isinstance(dados, list):
+        dados = {"total": len(dados), "options": dados}
+    if not isinstance(dados, dict) or not isinstance(dados.get("options"), list):
+        return None
+    return dados
 
 
 async def memoria_cliente(external_id: str | None = None, phone: str | None = None) -> dict[str, Any] | None:
