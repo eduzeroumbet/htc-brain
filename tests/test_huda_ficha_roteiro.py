@@ -294,3 +294,78 @@ def test_sinal_compra_ignora_negacao():
     assert not _sinal_compra("não gostei desse hotel")
     assert not _sinal_compra("no me gusta el desierto")
     assert not _sinal_compra("ainda não quero fechar")
+
+
+# ───────────────────────── 4ª rodada de teste real (22/12/2026, modelo rápido) ─────────────────────────
+
+def _final(texto: str) -> str:
+    """Mesma ordem do consultant: strip_internal_notes → polish_reply."""
+    return guardrails.polish_reply(guardrails.strip_internal_notes(texto))
+
+
+RELATORIO_A = ("✓ **Response sent to lead** (webchat)  \nIntroduced myself and asked for travel dates. Updated lead profile with "
+               "occasion (family trip) and ficha framework.\n\nWaiting for client to respond with dates and number of nights, "
+               "that will unlock the next discovery question (ages of children).")
+RELATORIO_B = ("✓ **Updated lead**, April and 7 nights recorded in ficha.\n\nWaiting for client to respond with pax details and "
+               "kids' ages. That will let me propose a preliminary itinerary and pricing.")
+RESPOSTA_C = ("Perfect - theme parks are brilliant for that age. IMG Worlds and Motiongate in Dubai are ideal, plus Abu Dhabi's "
+              "got Ferrari World and Yas Waterworld, proper family days out. For the hotel, are you thinking 4-star, 5-star, or "
+              "one of the iconic properties?\n\n**Lead updated**, 2 adults, 2 children (ages 8, 12), theme parks interest "
+              "recorded.\n\nNext: once you tell me the accommodation level, I'll put together a full itinerary and pricing in "
+              "under 30 minutes.")
+CORPO_D = "La propuesta está en camino. ... ¿qué semana de noviembre te va mejor? ..."
+
+
+@pytest.mark.parametrize("texto", [RELATORIO_A, RELATORIO_B])
+def test_relatorio_do_agente_vira_vazio(texto: str) -> None:
+    assert guardrails.strip_internal_notes(texto) == ""
+    assert _final(texto) == ""
+
+
+def test_relatorio_sai_e_resposta_ao_cliente_fica() -> None:
+    assert _final(RESPOSTA_C) == (
+        "Theme parks are brilliant for that age. IMG Worlds and Motiongate in Dubai are ideal, plus Abu Dhabi's got Ferrari "
+        "World and Yas Waterworld, proper family days out. For the hotel, are you thinking 4-star, 5-star, or one of the "
+        "iconic properties?")
+
+
+@pytest.mark.parametrize("assinatura", [
+    "Co-Authored-By: Claude Haiku 4.5 <noreply@anthropic.com>",
+    "Signed-off-by: bot <bot@example.com>",
+    "🤖 Generated with [Claude Code](https://claude.com/claude-code)",
+    "Model: claude-sonnet-4-5",
+    "Anthropic",
+])
+def test_linha_de_assinatura_de_modelo_sai(assinatura: str) -> None:
+    assert guardrails.strip_internal_notes(f"{CORPO_D}\n\n{assinatura}") == CORPO_D
+    assert guardrails.strip_internal_notes(f"{assinatura}\n{CORPO_D}") == CORPO_D
+    assert guardrails.strip_internal_notes(f"Hola!\n{assinatura}\n{CORPO_D}") == f"Hola!\n{CORPO_D}"
+
+
+@pytest.mark.parametrize(("entrada", "saida"), [
+    ("Perfeito — vamos lá", "Vamos lá"),
+    ("Perfect - theme parks it is", "Theme parks it is"),
+    ("Perfecto: te mando opciones", "Te mando opciones"),
+    ("Ótimo – seguimos", "Seguimos"),
+    ("Claro que sim, temos", "Claro que sim, temos"),
+    ("Super-rich families love it", "Super-rich families love it"),
+])
+def test_interjeicao_com_hifen_travessao_e_dois_pontos(entrada: str, saida: str) -> None:
+    assert _final(entrada) == saida
+
+
+@pytest.mark.parametrize("texto", [
+    "Para fechar o roteiro, o próximo passo é escolher o hotel. Prefere 4 ou 5 estrelas?",
+    "Próximo passo é escolher o hotel: 4 ou 5 estrelas?",
+    "Claude, que bom falar com você! Para quando é a viagem?",
+    "Próximo: Dubai Mall e Burj Khalifa no fim da tarde.",
+])
+def test_texto_normal_fica_inalterado(texto: str) -> None:
+    assert guardrails.strip_internal_notes(texto) == texto
+    assert _final(texto) == texto
+
+
+def test_persona_sa_e_huda() -> None:
+    persona = markets_config()["SA"]["persona"]
+    assert persona["name"] == "هدى" and "هدى" in persona["greeting"]
+    assert "Noura" not in json.dumps(persona, ensure_ascii=False) and "نورة" not in persona["greeting"]
