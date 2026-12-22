@@ -426,6 +426,29 @@ async def test_trip_options_lista_fechada_de_campos(htc: HTC) -> None:
     assert item["title"] == "Burj Khalifa" and item["price_usd"] == 60
     assert opcao["estimate_usd"] == 4200 and opcao["estimate_basis"].startswith("2 adultos")
     assert dict(htc.requests[0].url.params)["lang"] == "pt"
+    assert dict(htc.requests[0].url.params)["limit"] == "3"       # padrão enxuto
+
+
+@pytest.mark.parametrize(("pedido", "esperado"), [(None, "3"), (2, "2"), (6, "6"), (50, "6"), (0, "3"), ("x", "3")])
+async def test_trip_options_limit_padrao_3_max_6(htc: HTC, pedido: Any, esperado: str) -> None:
+    args: dict[str, Any] = {"profile": "honeymoon"}
+    if pedido is not None:
+        args["limit"] = pedido
+    await call_tool(catalog.trip_options, args)
+    assert dict(htc.requests[0].url.params)["limit"] == esperado
+
+
+async def test_trip_options_corta_opcoes_highlights_e_nulos(htc: HTC) -> None:
+    base = OPCOES["options"][0]
+    item = {**base["days"][0]["items"][0], "highlights": ["a", "b", "c", "d"], "start": None, "end": None, "emirate": None}
+    opcao = {**base, "days": [{"day": 1, "items": [item]}]}
+    htc.opcoes = {"total": 5, "options": [{**opcao, "id": f"op{n}"} for n in range(5)]}   # HTC OS ignorou o limit
+    out = corpo(await call_tool(catalog.trip_options, {"profile": "honeymoon"}))
+    assert [o["id"] for o in out["options"]] == ["op0", "op1", "op2"] and out["total"] == 5
+    (it,) = out["options"][0]["days"][0]["items"]
+    assert it["highlights"] == ["a", "b"]
+    assert not {"start", "end", "emirate"} & set(it) and None not in it.values()
+    assert it["title"] == "Burj Khalifa" and "net_price" not in it and "supplier" not in it
 
 
 @pytest.mark.parametrize("caso", ["erro", "desligado"])

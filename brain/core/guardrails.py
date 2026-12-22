@@ -77,12 +77,42 @@ _NOTE_PARA_RX = re.compile(r"^[\s*_(\[]*(nota interna|notas internas|internal no
 _TOOL_CALL_RX = re.compile(r"`?\b[a-z]+(?:_[a-z]+)+\s*\(|\bmcp__", re.I)
 
 
+# narração do próprio envio (vazou em produção, 22/12/2026: "Now sending the reply to the client."). Só em trecho curto e só
+# se fala de responder/enviar AO CLIENTE, ou é o rótulo "Reply:"/"Resposta:" sozinho; "Te envio a proposta em 30 minutos" fica.
+MAX_NARRATION_CHARS = 160
+_EDGE_MD = r"[\s*_>#\-]*"
+_CLIENT_TARGET_RX = re.compile(r"(\bto (the|this|our) (client|customer)\b|(\bao|\bà|\bpara [oa]|\bal|\ba la|\bpara (el|la)) "
+                               r"(cliente|client)\b)", re.I)
+_REPLY_SEND_RX = re.compile(r"\b(repl(y|ies|ied|ying)|respon\w*|respost\w*|respuest\w*|respond\w*|send\w*|sent|envi\w*|messages?|"
+                            r"mensage[mn]s?|mensajes?)\b", re.I)
+_REPLY_NOUN = r"(the |my |a |la |minha |mi )?(reply|response|resposta|respuesta)"
+_LABEL_RX = re.compile(rf"^{_EDGE_MD}(final )?{_REPLY_NOUN}( final)?\s*:{_EDGE_MD}$", re.I)
+_SEND_REPLY_RX = re.compile(
+    rf"^{_EDGE_MD}((now|agora|ahora)[,\s]+)?(i'?m |i am |i'?ll |i will |vou |voy a )?"
+    rf"(sending|send|enviando|enviar|envio|envío|here is|here's|segue|aqui está|aquí está|aquí va|lá vai)\s+"
+    rf"{_REPLY_NOUN}(\s+(now|agora|ahora))?\s*[.:!]?{_EDGE_MD}$", re.I)
+
+
+def _is_narration(chunk: str) -> bool:
+    t = (chunk or "").strip()
+    if not t or len(t) > MAX_NARRATION_CHARS or "\n" in t:      # parágrafo de várias linhas: só a 1ª linha é avaliada
+        return False
+    if _LABEL_RX.match(t) or _SEND_REPLY_RX.match(t):
+        return True
+    return bool(_CLIENT_TARGET_RX.search(t) and _REPLY_SEND_RX.search(t))
+
+
 def strip_internal_notes(text: str) -> str:
-    """Tira da resposta os parágrafos que são recado interno (nota para a equipe, citação de ferramenta). O resto segue
-    para check_reply; se sobrar algo que ainda vaza, check_reply bloqueia a mensagem inteira."""
+    """Tira da resposta os parágrafos que são recado interno (nota para a equipe, citação de ferramenta, narração curta do
+    próprio envio) e, se a primeira linha for essa narração, só essa linha. O resto segue para check_reply; se sobrar algo
+    que ainda vaza, check_reply bloqueia a mensagem inteira."""
     paras = re.split(r"\n\s*\n", text or "")
-    keep = [p for p in paras if not (_NOTE_PARA_RX.search(p) or _TOOL_CALL_RX.search(p))]
-    return "\n\n".join(keep).strip()
+    keep = [p for p in paras if not (_NOTE_PARA_RX.search(p) or _TOOL_CALL_RX.search(p) or _is_narration(p))]
+    out = "\n\n".join(keep).strip()
+    primeira, sep, resto = out.partition("\n")
+    if sep and _is_narration(primeira):
+        out = resto.strip()
+    return out
 
 
 def tool_search_ok(tool_name: str) -> bool:

@@ -134,6 +134,17 @@ def test_prompt_mantem_regras_de_seguranca_e_transparencia() -> None:
         assert "—" not in corpo and "–" not in corpo
 
 
+def test_prompt_ajustes_do_teste_real_22_12() -> None:
+    texto = (ROOT / "prompts" / "consultant.md").read_text(encoding="utf-8")
+    descoberta = texto.split(SECOES[1], 1)[1].split("\n## ", 1)[0]
+    postura = texto.split(SECOES[3], 1)[1].split("\n## ", 1)[0]
+    assert "junte no máximo dois essenciais na mesma pergunta" in descoberta
+    assert ("Não prometa cortesia, brinde, upgrade ou decoração \"sem custo\" que não esteja no catálogo ou na base de "
+            "conhecimento; ofereça como pedido especial que a equipe confirma.") in postura
+    assert ("Antes de saber as datas, não afirme qual é o melhor mês; fale da época só depois que o cliente disser "
+            "quando vem.") in postura
+
+
 def test_trip_options_liberada_para_a_consultora() -> None:
     assert "mcp__catalog__trip_options" in ConsultantAgent.allowed
     assert names("catalog", "trip_options")[0] in ConsultantAgent.allowed
