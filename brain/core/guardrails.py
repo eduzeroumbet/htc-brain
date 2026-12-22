@@ -5,7 +5,8 @@
 - `system_notes(notes)` — bloco <notas_sistema>: SÓ o código escreve aqui (gatilhos, MICE, guardrail).
 - `check_reply(text)` — barra resposta que vaza contexto interno antes de ir ao cliente.
 - `is_no_reply(text)` — texto-meta do modelo ("(sem resposta)", "*(conversa encerrada)*", só emoji): não vai ao cliente.
-- `polish_reply(text)` — pós-processamento da resposta: sem travessão/meia-risca, sem 3+ quebras de linha.
+- `polish_reply(text)` — pós-processamento da resposta: sem travessão/meia-risca, sem 3+ quebras de linha, sem
+  interjeição de abertura isolada ("Perfeito!", "Great,").
 - `parse_desk_output(text)` — valida o JSON do balcão de propostas (esquema fechado).
 - `tool_denied(...)` — allowlist no servidor: ferramenta fora de `allowed` ou na lista negada → motivo da negação.
 Só biblioteca padrão.
@@ -144,16 +145,36 @@ _DASH_RANGE_RX = re.compile(r"(?<=\d)[—–](?=\d)")
 _DASH_RX = re.compile(r"[ \t]*[—–][ \t]*")
 
 
+# interjeição de abertura sozinha seguida de "!", "," ou "." (teste real 22/12/2026: "Perfeito! ..." em toda resposta).
+# Só a palavra isolada: "Claro que sim" e "Great choice" ficam. Pode ter emoji/espaços antes.
+INTERJEICOES = ("Perfeito", "Perfeita", "Ótimo", "Ótima", "Otimo", "Excelente", "Maravilha", "Show", "Claro", "Perfect", "Great",
+                "Excellent", "Wonderful", "Awesome", "Sure", "Perfecto", "Perfecta", "Genial", "Estupendo", "Super", "Prima",
+                "Parfait", "Génial", "Отлично", "Прекрасно", "ممتاز", "رائع", "ممتازة", "جميل", "Harika", "Mükemmel")
+_INTERJ_RX = re.compile(r"^([^\w\n]*?)(" + "|".join(sorted(map(re.escape, INTERJEICOES), key=len, reverse=True))
+                        + r")(?!\w)[ \t]*[!,.]+[ \t]*", re.I)
+
+
+def _sem_interjeicao(text: str) -> str:
+    m = _INTERJ_RX.match(text)
+    if not m:
+        return text
+    resto = text[m.end():].lstrip()
+    if not resto:
+        return text                                   # sobraria nada: mantém o original
+    return m.group(1) + resto[:1].upper() + resto[1:]
+
+
 def polish_reply(text: str) -> str:
     """Pós-processamento determinístico antes de enviar ao cliente: sem travessão/meia-risca (vira ", "; entre números, "-"
-    para não quebrar datas e faixas de preço) e no máximo uma linha em branco seguida."""
+    para não quebrar datas e faixas de preço), no máximo uma linha em branco seguida e sem interjeição de abertura
+    isolada na primeira linha ("Perfeito! Para..." → "Para...")."""
     t = _DASH_EDGE_RX.sub("", text or "")          # travessão no começo/fim da linha não vira vírgula solta
     t = _DASH_SPACED_RX.sub(", ", t)
     t = _DASH_RANGE_RX.sub("-", t)
     t = _DASH_RX.sub(", ", t)
     t = re.sub(r",[ \t]*,", ",", t)
     t = re.sub(r"\n(?:[ \t]*\n){2,}", "\n\n", t)    # 3+ quebras de linha → 2
-    return t.strip()
+    return _sem_interjeicao(t.strip())
 
 
 _UUID_RX = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", re.I)
