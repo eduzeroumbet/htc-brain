@@ -17,6 +17,11 @@ usando a Evolution API (Baileys). A Cloud API continua no código e volta com um
 - Resposta: o despachante do WhatsApp (`brain/channels/__init__.py`, `whatsapp_send`) manda pela Evolution quando
   `WA_TRANSPORT=phone` e pela Cloud API quando `WA_TRANSPORT=cloud`. Isso vale também para os alertas da equipe e do CEO.
   Antes de responder, a Huda aparece como "digitando" por um instante.
+- Responde pelo canal de origem: cada mensagem recebida pelo telefone grava no Redis a marca `wa_phone:via:<número>`
+  (valor `phone`, 30 dias, renovada a cada mensagem) e o evento inbound leva `"transport": "phone"`. Com a marca, a
+  resposta para esse número sai pelo telefone mesmo com `WA_TRANSPORT=cloud`, e a trava do Brasil não se aplica a ela
+  (`whatsapp_phone.route_phone`). Se o cliente escrever depois pelo número oficial (Cloud API), a marca é apagada e ele
+  volta a receber pela Cloud API. Redis fora do ar: vale só o transporte global. O transporte global e o padrão não mudam.
 - A trava do Brasil (`WA_BR_DELIVERY_ENABLED`, `WA_BR_BLOCK_SCOPE`, erro 130497) é da Cloud API. Com o telefone ela
   não se aplica: números +55 recebem normalmente.
 - Template da Cloud API não existe no telefone: se a mensagem tiver texto, sai o texto; se não tiver, nada sai e fica

@@ -35,6 +35,8 @@ UPSERT_EVENTS = ("messages.upsert",)
 STATE_KEY = "wa_phone:connection"          # Redis: último estado da conexão e último QR (tela do dashboard)
 TRANSPORT_KEY = "wa_phone:transport"       # Redis, sem expiração: transporte escolhido no painel; vence WA_TRANSPORT
 TRANSPORTS = ("cloud", "phone")
+VIA_KEY = "wa_phone:via:{digits}"         # Redis, por número: cliente escreveu pelo telefone → responde pelo telefone
+VIA_TTL_S = 30 * 24 * 3600                 # 30 dias, renovado a cada inbound do Evolution; inbound pela Cloud apaga
 WEBHOOK_EVENTS = ["MESSAGES_UPSERT", "CONNECTION_UPDATE", "QRCODE_UPDATED"]
 BRAIN_WEBHOOK_URL = "http://brain:8000/webhooks/evolution"   # serviço brain na rede do compose (uvicorn --port 8000)
 IGNORED_TYPES = {"protocolMessage", "senderKeyDistributionMessage", "messageContextInfo", "ephemeralMessage"}
@@ -68,6 +70,32 @@ async def effective_transport() -> tuple[str, str]:
 
 async def is_phone() -> bool:
     return (await effective_transport())[0] == "phone"
+
+
+def via_key(number: Any) -> str:
+    return VIA_KEY.format(digits=_digits(number))
+
+
+async def _mark_via_phone(number: str) -> None:
+    """Marca de origem: o cliente falou pelo telefone pareado. Redis fora não derruba o inbound."""
+    try:
+        await bus.client().set(via_key(number), "phone", ex=VIA_TTL_S)
+    except Exception as exc:  # noqa: BLE001
+        log.debug("wa_phone_via_write_failed", error=type(exc).__name__)
+
+
+async def route_phone(to: str | None) -> bool:
+    """Responde pelo canal de origem: True se o transporte global é phone OU se o número tem a marca wa_phone:via:<dígitos>
+    (o cliente escreveu pelo telefone). Redis fora: só o transporte global."""
+    if await is_phone():
+        return True
+    if not _digits(to):
+        return False
+    try:
+        return await bus.client().get(via_key(to)) == "phone"
+    except Exception as exc:  # noqa: BLE001
+        log.debug("wa_phone_via_read_failed", error=type(exc).__name__)
+        return False
 
 
 async def set_transport(transport: str) -> dict[str, Any]:
@@ -293,6 +321,8 @@ async def handle_webhook(payload: dict[str, Any]) -> int:
             continue
         inbound = await normalize(item)
         if inbound:
+            inbound["transport"] = "phone"          # a resposta volta pelo mesmo WhatsApp (route_phone)
+            await _mark_via_phone(inbound["channel_user_id"])
             await bus.publish(bus.INBOUND, inbound)
             n += 1
     return n

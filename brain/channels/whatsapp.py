@@ -53,6 +53,16 @@ def referral_de_anuncio(msg: dict[str, Any]) -> dict[str, Any] | None:
     return {k: v for k, v in out.items() if v}
 
 
+async def _clear_via_phone(number: str) -> None:
+    """O cliente passou a falar pelo número oficial: apaga a marca de origem do telefone (whatsapp_phone.route_phone).
+    Redis fora não derruba o inbound."""
+    from brain.channels.whatsapp_phone import via_key  # import tardio: whatsapp_phone importa este módulo
+    try:
+        await bus.client().delete(via_key(number))
+    except Exception as exc:  # noqa: BLE001
+        log.debug("wa_phone_via_clear_failed", error=type(exc).__name__)
+
+
 async def handle_webhook(payload: dict[str, Any]) -> int:
     """Normaliza e publica cada mensagem recebida. Retorna quantas publicou."""
     n = 0
@@ -98,6 +108,7 @@ async def handle_webhook(payload: dict[str, Any]) -> int:
                 referral = referral_de_anuncio(msg)
                 if referral:
                     inbound["referral"] = referral
+                await _clear_via_phone(msg["from"])
                 await bus.publish(bus.INBOUND, inbound)
                 n += 1
             for status in value.get("statuses", []):

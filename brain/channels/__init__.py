@@ -26,9 +26,9 @@ log = structlog.get_logger(__name__)
 
 
 async def whatsapp_send(event: dict[str, Any]) -> str | None:
-    """Despachante do WhatsApp: transporte escolhido no painel (Redis) ou, sem escolha, WA_TRANSPORT.
-    "phone" → telefone (Evolution API); senão Cloud API (padrão)."""
-    if await whatsapp_phone.is_phone():
+    """Despachante do WhatsApp: responde pelo canal de origem. Telefone (Evolution API) se o transporte efetivo (painel,
+    depois WA_TRANSPORT) é "phone" OU se o cliente escreveu pelo telefone (marca wa_phone:via:<número>); senão Cloud API."""
+    if await whatsapp_phone.route_phone(event.get("channel_user_id") or event.get("to")):
         return await whatsapp_phone.send(event)
     return await whatsapp.send(event)
 
@@ -52,9 +52,10 @@ async def dispatch(event: dict[str, Any]) -> None:
         log.warning("marketing_blocked", lead_id=event.get("lead_id"), channel=event["channel"], author=event.get("author"),
                     purpose=event.get("purpose") or "unclassified", template=bool(event.get("template")), reason=motivo)
         return
-    if event["channel"] == "whatsapp" and delivery_failures.br_paused(event) and not await whatsapp_phone.is_phone():
+    if (event["channel"] == "whatsapp" and delivery_failures.br_paused(event)
+            and not await whatsapp_phone.route_phone(event.get("channel_user_id") or event.get("to"))):
         # Brasil pausado (WA_BR_DELIVERY_ENABLED=false, só na Cloud API): não chama a Graph API; registra e oferece outro canal.
-        # is_phone é o transporte efetivo (painel, depois WA_TRANSPORT): pelo telefone a trava não vale.
+        # route_phone = mesmo critério do whatsapp_send (transporte efetivo ou origem do cliente): pelo telefone a trava não vale.
         await delivery_failures.handle_permanent_failure(
             category=delivery_failures.CAT_BR_PAUSED, source="guard", to=event["channel_user_id"],
             ref=delivery_failures.outbound_ref(event), lead_id=event.get("lead_id"))
