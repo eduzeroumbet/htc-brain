@@ -27,12 +27,32 @@ AE = "971500000001"
 class FakeRedis:
     def __init__(self) -> None:
         self.kv: dict[str, str] = {}
+        self.ttl: dict[str, int] = {}
 
     async def get(self, key: str) -> str | None:
         return self.kv.get(key)
 
-    async def set(self, key: str, value: str) -> None:
+    async def set(self, key: str, value: str, ex: int | None = None) -> None:
         self.kv[key] = value
+        if ex is not None:
+            self.ttl[key] = ex
+
+    async def delete(self, key: str) -> int:
+        self.ttl.pop(key, None)
+        return 1 if self.kv.pop(key, None) is not None else 0
+
+
+class BrokenRedis:
+    """Redis fora do ar: toda operação levanta."""
+
+    async def get(self, key: str) -> str | None:
+        raise ConnectionError("redis fora")
+
+    async def set(self, key: str, value: str, ex: int | None = None) -> None:
+        raise ConnectionError("redis fora")
+
+    async def delete(self, key: str) -> int:
+        raise ConnectionError("redis fora")
 
 
 class FakeBus:
@@ -137,7 +157,7 @@ async def test_texto_simples_no_mesmo_formato_da_cloud_api(settings: Settings, f
     assert await whatsapp_phone.handle_webhook(upsert({"conversation": "Oi, quero ir a Dubai"})) == 1
     [ev] = fake_bus.on("inbound")
     assert ev == {"channel": "whatsapp", "channel_user_id": BR, "display_name": "Maria", "phone": f"+{BR}",
-                  "text": "Oi, quero ir a Dubai", "media_url": None, "message_id": "3EB0ABC"}
+                  "text": "Oi, quero ir a Dubai", "media_url": None, "message_id": "3EB0ABC", "transport": "phone"}
 
 
 async def test_extended_text_e_evento_em_maiusculas(settings: Settings, fake_bus: FakeBus) -> None:
@@ -592,3 +612,88 @@ async def test_queda_com_phone_do_painel_mantem_phone_e_alerta(configure: Callab
     assert alerta["severity"] == "high" and "desconectou" in alerta["text"]
     assert fake_bus.redis.kv[whatsapp_phone.TRANSPORT_KEY] == "phone"
     assert await whatsapp_phone.effective_transport() == ("phone", "painel")
+
+
+# ───────────────────────── responde pelo canal de origem (marca wa_phone:via:<número>) ─────────────────────────
+
+def cloud_payload(number: str = BR) -> dict[str, Any]:
+    return {"entry": [{"changes": [{"value": {
+        "contacts": [{"wa_id": number, "profile": {"name": "Maria"}}],
+        "messages": [{"from": number, "id": "wamid.ABC", "type": "text", "text": {"body": "Oi pelo oficial"}}]}}]}]}
+
+
+@pytest.fixture
+def br_guard(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
+    """Registra a trava do Brasil (sem banco)."""
+    calls: list[dict[str, Any]] = []
+
+    async def handle(**kw: Any) -> None:
+        calls.append(kw)
+
+    monkeypatch.setattr(df, "handle_permanent_failure", handle)
+    return calls
+
+
+async def test_inbound_do_telefone_grava_a_marca_de_origem(settings: Settings, fake_bus: FakeBus) -> None:
+    await whatsapp_phone.handle_webhook(upsert({"conversation": "Oi"}))
+    key = f"wa_phone:via:{BR}"
+    assert whatsapp_phone.via_key(f"+{BR}") == key
+    assert fake_bus.redis.kv[key] == "phone" and fake_bus.redis.ttl[key] == 30 * 24 * 3600
+    [ev] = fake_bus.on("inbound")
+    assert ev["transport"] == "phone"
+
+
+async def test_numero_marcado_responde_pelo_telefone_sem_trava_br(configure: Callable[..., Settings],
+                                                                  senders: dict[str, list], fake_bus: FakeBus,
+                                                                  br_guard: list[dict[str, Any]]) -> None:
+    s = configure(WA_TRANSPORT="cloud")         # transporte global continua cloud
+    await whatsapp_phone.handle_webhook(upsert({"conversation": "Oi"}))
+    assert await whatsapp_phone.is_phone() is False and await whatsapp_phone.route_phone(BR) is True
+    ev = {"channel": "whatsapp", "channel_user_id": BR, "text": "Sua cotação", "purpose": "transactional"}
+    assert s.wa_br_delivery_enabled is False and df.br_paused(ev) is True
+    await channels.dispatch(ev)
+    assert senders["phone"] == [ev] and senders["cloud"] == [] and br_guard == []
+    assert await channels.whatsapp_send({"to": BR, "text": "oi"}) == "id-phone"   # sem channel_user_id: usa "to"
+
+
+async def test_numero_sem_marca_com_cloud_segue_na_cloud_e_trava_br_vale(configure: Callable[..., Settings],
+                                                                         senders: dict[str, list], fake_bus: FakeBus,
+                                                                         br_guard: list[dict[str, Any]]) -> None:
+    configure(WA_TRANSPORT="cloud")
+    await whatsapp_phone.handle_webhook(upsert({"conversation": "Oi"}))          # só o BR está marcado
+    assert await channels.whatsapp_send({"channel_user_id": AE, "text": "oi"}) == "id-cloud"
+    outro_br = "5511900000002"
+    ev = {"channel": "whatsapp", "channel_user_id": outro_br, "text": "Sua cotação", "purpose": "transactional"}
+    await channels.dispatch(ev)
+    assert senders["phone"] == [] and len(senders["cloud"]) == 1
+    [trava] = br_guard
+    assert trava["category"] == df.CAT_BR_PAUSED and trava["to"] == outro_br
+
+
+async def test_inbound_pela_cloud_apaga_a_marca(configure: Callable[..., Settings], senders: dict[str, list],
+                                                fake_bus: FakeBus, monkeypatch: pytest.MonkeyPatch,
+                                                br_guard: list[dict[str, Any]]) -> None:
+    configure(WA_TRANSPORT="cloud")
+    monkeypatch.setattr(whatsapp, "bus", fake_bus)
+    await whatsapp_phone.handle_webhook(upsert({"conversation": "Oi"}))
+    assert f"wa_phone:via:{BR}" in fake_bus.redis.kv
+    assert await whatsapp.handle_webhook(cloud_payload()) == 1
+    assert f"wa_phone:via:{BR}" not in fake_bus.redis.kv
+    assert "transport" not in fake_bus.on("inbound")[-1]
+    ev = {"channel": "whatsapp", "channel_user_id": BR, "text": "Sua cotação", "purpose": "transactional"}
+    await channels.dispatch(ev)                                                   # volta à Cloud API: trava BR vale
+    assert senders["phone"] == [] and len(br_guard) == 1
+
+
+async def test_redis_fora_nao_quebra_inbound_nem_envio(configure: Callable[..., Settings], senders: dict[str, list],
+                                                       fake_bus: FakeBus, monkeypatch: pytest.MonkeyPatch) -> None:
+    configure(WA_TRANSPORT="cloud")
+    fake_bus.redis = BrokenRedis()  # type: ignore[assignment]
+    monkeypatch.setattr(whatsapp, "bus", fake_bus)
+    assert await whatsapp_phone.handle_webhook(upsert({"conversation": "Oi"})) == 1
+    assert await whatsapp.handle_webhook(cloud_payload()) == 1
+    assert len(fake_bus.on("inbound")) == 2
+    assert await whatsapp_phone.route_phone(BR) is False                         # só o global (cloud)
+    assert await channels.whatsapp_send({"channel_user_id": AE, "text": "oi"}) == "id-cloud"
+    configure(WA_TRANSPORT="phone")
+    assert await whatsapp_phone.route_phone(BR) is True                          # global phone continua valendo
