@@ -26,6 +26,15 @@ ITEM = {"code": "EXP-0042", "type": "experience", "title_pt": "Safári no desert
         # o HTC OS não manda, mas se mandasse não pode chegar ao agente
         "net_price": 40.0, "cost_usd": 40.0, "supplier": "Fornecedor X"}
 LOCAL = {"id": "c1", "sku": "LOCAL-1", "kind": "experience", "name": "Safari local", "sell_price_usd": 120.0}
+OPCOES = {"total": 1, "options": [{
+    "id": "honeymoon-5n", "name": "Lua de mel 5 noites", "profile": "lua de mel", "profile_en": "honeymoon", "nights": 5,
+    "pax_hint": "2 adultos", "description": "Dubai e Abu Dhabi a dois.", "cities": ["Dubai", "Abu Dhabi"],
+    "estimate_usd": 4200, "estimate_basis": "2 adultos, 5 noites, hotel incluído, sem aéreo",
+    "days": [{"day": 1, "note_interna": "x", "items": [
+        {"code": "TKT00024", "type": "atracao", "title": "Burj Khalifa", "emirate": "Dubai", "start": "17:30", "end": "19:00",
+         "duration_h": 1.5, "price_usd": 60, "pricing": "pessoa", "highlights": ["pôr do sol"], "net_price": 30, "supplier": "X"}]}],
+    # o HTC OS não manda, mas se mandasse não pode chegar ao agente
+    "cost_usd": 1000, "supplier": "Fornecedor X", "margin": 0.3}]}
 CAMPOS = {"sku", "kind", "name", "description", "location", "duration", "capacity", "sell_price_usd", "price_basis",
           "star_rating", "room", "board", "photo", "variants", "source"}
 
@@ -40,6 +49,7 @@ class HTC:
         self.busca: Any = {"items": [ITEM]}
         self.item: dict[str, Any] | None = ITEM
         self.memoria: dict[str, Any] = {"found": False}
+        self.opcoes: Any = OPCOES
         self.atraso = 0.0
 
     async def __call__(self, request: httpx.Request) -> httpx.Response:
@@ -57,6 +67,8 @@ class HTC:
             return httpx.Response(200, json=self.item) if self.item else httpx.Response(404, json={"error": "not_found"})
         if p == "/api/hub/memory":
             return httpx.Response(200, json=self.memoria)
+        if p == "/api/hub/trip-options":
+            return httpx.Response(200, json=self.opcoes)
         if p == "/api/hub/ingest":
             return httpx.Response(200, json={"ok": True, "heartbeat": True})
         return httpx.Response(404)
@@ -374,3 +386,71 @@ def test_prompt_do_consultor_preco_null_e_variantes():
     assert "a equipe confirma o valor e chame `ask_team` com o item e o que o cliente pediu" in paragrafo
     assert "Quando o item tiver `variants`, use o preço da variante" in paragrafo
     assert "IA" not in paragrafo.split()
+
+
+# ───────────────────────── roteiros-modelo (trip-options) e data no catálogo ─────────────────────────
+
+async def test_opcoes_viagem_sucesso(htc: HTC, token: str) -> None:
+    dados = await htc_os.opcoes_viagem(profile="honeymoon", nights=5, lang="pt")
+    assert dados == OPCOES
+    (req,) = htc.requests
+    assert req.url.path == "/api/hub/trip-options"
+    assert dict(req.url.params) == {"profile": "honeymoon", "nights": "5", "lang": "pt", "limit": "6"}
+    assert req.headers["Authorization"] == f"Bearer {token}" and req.headers["X-HTC"] == "1"
+
+
+@pytest.mark.parametrize("caso", ["erro", "caiu", "invalido", "desligado"])
+async def test_opcoes_viagem_erro_ou_desligado_e_none(htc: HTC, caso: str) -> None:
+    if caso == "erro":
+        htc.status = 500
+    elif caso == "caiu":
+        htc.cair = True
+    elif caso == "invalido":
+        htc.opcoes = {"total": 0}
+    else:
+        htc.configurar(HTC_OS_URL="")  # type: ignore[attr-defined]
+    assert await htc_os.opcoes_viagem() is None
+    if caso == "desligado":
+        assert htc.requests == []
+
+
+async def test_trip_options_lista_fechada_de_campos(htc: HTC) -> None:
+    out = corpo(await call_tool(catalog.trip_options, {"profile": "honeymoon", "nights": 5, "language": "pt-BR"}))
+    assert out["available"] is True and out["total"] == 1
+    (opcao,) = out["options"]
+    assert set(opcao) == set(catalog.CAMPOS_OPCAO)          # nada de custo, margem nem fornecedor
+    (dia,) = opcao["days"]
+    assert set(dia) == {"day", "items"}
+    (item,) = dia["items"]
+    assert set(item) == set(catalog.CAMPOS_ITEM_DIA)
+    assert item["title"] == "Burj Khalifa" and item["price_usd"] == 60
+    assert opcao["estimate_usd"] == 4200 and opcao["estimate_basis"].startswith("2 adultos")
+    assert dict(htc.requests[0].url.params)["lang"] == "pt"
+
+
+@pytest.mark.parametrize("caso", ["erro", "desligado"])
+async def test_trip_options_sem_htc_os_available_false(htc: HTC, caso: str) -> None:
+    if caso == "erro":
+        htc.status = 503
+    else:
+        htc.configurar(HTC_OS_URL="")  # type: ignore[attr-defined]
+    assert corpo(await call_tool(catalog.trip_options, {"profile": "family"})) == {"available": False}
+
+
+async def test_search_catalog_repassa_travel_date_e_temporada(htc: HTC, local_db: list[str]) -> None:
+    htc.busca = {"items": [{**ITEM, "season_from": "2026-10-15", "season_to": "2027-04-15"}]}
+    (item,) = corpo(await call_tool(catalog.search_catalog, {"query": "safari", "travel_date": "2027-01-10"}))
+    assert dict(htc.requests[0].url.params) == {"q": "safari", "limit": "8", "date": "2027-01-10"}
+    assert item["season_from"] == "2026-10-15" and item["season_to"] == "2027-04-15" and "event_date" not in item
+    # sem travel_date: nada de date na consulta (e a data entra na chave do cache)
+    await call_tool(catalog.search_catalog, {"query": "safari"})
+    assert "date" not in dict(htc.requests[1].url.params)
+
+
+async def test_ficha_fora_do_contexto_em_in_trip_support(htc: HTC, consultor: list[str]) -> None:
+    await ConsultantAgent().handle_inbound(dict(EVENT), dict(TRIAGE))
+    await ConsultantAgent().handle_inbound(dict(EVENT), {**TRIAGE, "intent": "in_trip_support"})
+    normal, em_viagem = consultor
+    assert "[ficha da viagem: uso interno]" in normal
+    assert normal.index("</perfil_lead>") < normal.index("[ficha da viagem") < normal.index("[histórico da conversa")
+    assert "[ficha da viagem" not in em_viagem

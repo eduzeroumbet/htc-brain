@@ -3,6 +3,7 @@
 search_catalog e get_item consultam primeiro o catálogo do HTC OS (fonte única, integrations/htc_os.py); HTC OS desligado,
 com erro ou sem resultado → catalog_items local (reserva). Cada item leva "source": "htc_os" | "local_fallback".
 Do HTC OS só passam os campos de venda (_do_htc_os, lista fechada): nunca custo, net_price nem fornecedor.
+trip_options lê os roteiros-modelo do HTC OS (_opcao, lista fechada de campos); sem HTC OS → {"available": false}.
 """
 from __future__ import annotations
 
@@ -37,6 +38,10 @@ def _kind_htc_os(kind: Any) -> str | None:
     return KIND_HTC_OS.get(k) if k else None
 
 
+# temporada do item no HTC OS: só entram quando vêm
+CAMPOS_TEMPORADA = ("season_from", "season_to", "event_date")
+
+
 def _do_htc_os(item: dict[str, Any], lang: str) -> dict[str, Any]:
     """Item do HTC OS (server/hub.js catalogForClient) na forma que o agente já recebe do catalog_items.
     Lista fechada de campos: nada de custo nem fornecedor (o HTC OS também não manda)."""
@@ -56,12 +61,14 @@ def _do_htc_os(item: dict[str, Any], lang: str) -> dict[str, Any]:
         "room": item.get("room_type", item.get("room")), "board": item.get("board"),
         "photo": item.get("image", item.get("photo")), "variants": variantes,
         "source": FONTE_HTC_OS,
+        **{k: item[k] for k in CAMPOS_TEMPORADA if item.get(k) is not None},
     }
 
 
 async def _buscar_htc_os(args: dict[str, Any]) -> list[dict[str, Any]]:
     itens = await htc_os.catalogo_buscar(args.get("query") or "", type=_kind_htc_os(args.get("kind")),
-                                         emirate=args.get("emirate") or None, limit=int(args.get("limit") or 8))
+                                         emirate=args.get("emirate") or None, limit=int(args.get("limit") or 8),
+                                         date=str(args.get("travel_date") or "").strip() or None)
     lang = _idioma(args)
     out = [_do_htc_os(i, lang) for i in itens or []]
     if args.get("max_price_usd"):
@@ -70,7 +77,7 @@ async def _buscar_htc_os(args: dict[str, Any]) -> list[dict[str, Any]]:
     return out
 
 
-@tool("search_catalog", "Busca produtos ativos por tipo (hotel, experience, transfer, package, visa, insurance, esim), texto, emirado, adequação (family, honeymoon, luxury, budget, halal, vegetarian) e mercado. Preços já com markup em USD. language (pt/en/es/ar) = idioma do cliente para o nome do item.", {"kind": str, "query": str, "emirate": str, "suitable_for": str, "market_code": str, "max_price_usd": float, "limit": int, "language": str})
+@tool("search_catalog", "Busca produtos ativos por tipo (hotel, experience, transfer, package, visa, insurance, esim), texto, emirado, adequação (family, honeymoon, luxury, budget, halal, vegetarian) e mercado. Preços já com markup em USD. language (pt/en/es/ar) = idioma do cliente para o nome do item. travel_date (YYYY-MM-DD, opcional) = data da atividade: item fora de temporada nessa data não volta.", {"kind": str, "query": str, "emirate": str, "suitable_for": str, "market_code": str, "max_price_usd": float, "limit": int, "language": str, "travel_date": str})
 async def search_catalog(args: dict[str, Any]) -> dict[str, Any]:
     if htc_os.enabled():
         itens = await _buscar_htc_os(args)
@@ -112,6 +119,40 @@ async def get_item(args: dict[str, Any]) -> dict[str, Any]:
     return ok({**row, "source": FONTE_LOCAL} if row else {"found": False, "source": FONTE_LOCAL})
 
 
+# roteiros-modelo do HTC OS (GET /api/hub/trip-options): lista fechada de campos, o resto é descartado
+CAMPOS_OPCAO = ("id", "name", "profile", "profile_en", "nights", "pax_hint", "description", "cities", "estimate_usd",
+                "estimate_basis", "days")
+CAMPOS_DIA = ("day", "items")
+CAMPOS_ITEM_DIA = ("code", "type", "title", "emirate", "start", "end", "duration_h", "price_usd", "pricing", "highlights")
+
+
+def _opcao(o: dict[str, Any]) -> dict[str, Any]:
+    out = {k: o.get(k) for k in CAMPOS_OPCAO if k != "days"}
+    dias = []
+    for d in o.get("days") or []:
+        if not isinstance(d, dict):
+            continue
+        itens = [{k: i.get(k) for k in CAMPOS_ITEM_DIA} for i in (d.get("items") or []) if isinstance(i, dict)]
+        dias.append({"day": d.get("day"), "items": itens})
+    out["days"] = dias
+    return out
+
+
+@tool("trip_options", "Roteiros-modelo da High Class (Dubai e Abu Dhabi) com dia a dia, itens reais do catálogo, preço por item e estimativa total; leia antes de propor um roteiro e adapte ao cliente.", {"profile": str, "nights": int, "language": str})
+async def trip_options(args: dict[str, Any]) -> dict[str, Any]:
+    try:
+        noites = int(args.get("nights") or 0) or None
+    except (TypeError, ValueError):
+        noites = None
+    dados = await htc_os.opcoes_viagem(profile=args.get("profile") or None, nights=noites,
+                                       lang=str(args.get("language") or "").split("-")[0].strip().lower() or None)
+    if dados is None:
+        return ok({"available": False})
+    opcoes = [_opcao(o) for o in dados.get("options") or [] if isinstance(o, dict)]
+    total = dados.get("total")
+    return ok({"available": True, "total": total if isinstance(total, int) else len(opcoes), "options": opcoes})
+
+
 @tool("seasonal_price", "Preço de venda de um item para uma data (aplica multiplicadores de temporada). Retorna USD.", {"id": str, "date": str})
 async def seasonal_price(args: dict[str, Any]) -> dict[str, Any]:
     row = await db.fetchrow("SELECT sell_price_usd, seasonality FROM catalog_items WHERE id = $1", args["id"])
@@ -137,4 +178,4 @@ async def low_occupancy_hotels(args: dict[str, Any]) -> dict[str, Any]:
 
 
 def server():
-    return create_sdk_mcp_server(SERVER, "1.0.0", [search_catalog, get_item, seasonal_price, low_occupancy_hotels])
+    return create_sdk_mcp_server(SERVER, "1.0.0", [search_catalog, get_item, trip_options, seasonal_price, low_occupancy_hotels])

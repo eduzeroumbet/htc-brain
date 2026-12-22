@@ -81,6 +81,76 @@ async def memoria_htc_os(lead: dict[str, Any]) -> str:
             + guardrails.untrusted("fonte", "\n".join(linhas), MEMORIA_MAX_CHARS + 600))
 
 
+FICHA_VALOR_MAX = 120          # cada valor vindo do lead entra cortado e neutralizado na ficha
+FICHA_MAX_PERGUNTAS = 3        # perguntas de descoberta antes de mostrar o rascunho de roteiro
+
+
+def _ficha_notas(notes: Any) -> dict[str, str]:
+    """Linha única "Ficha: quando=...; noites=...; ..." em lead.notes → {chave: valor} (chaves em minúsculas)."""
+    for linha in str(notes or "").splitlines():
+        linha = linha.strip()
+        if linha.lower().startswith("ficha:"):
+            campos: dict[str, str] = {}
+            for parte in linha[6:].split(";"):
+                k, sep, v = parte.partition("=")
+                k, v = k.strip().lower(), v.strip()
+                if sep and k and v and v not in ("...", "…", "?", "-"):
+                    campos[k] = v
+            return campos
+    return {}
+
+
+def _valor_ficha(v: Any) -> str:
+    """Valor do lead na ficha: uma linha, cortado e neutralizado (é dado do cliente, não instrução)."""
+    return guardrails.neutralize(" ".join(str(v).split()), FICHA_VALOR_MAX).replace(";", ",")
+
+
+def _perguntas_feitas(historico: list[dict[str, Any]]) -> int:
+    return sum(1 for h in historico or [] if h.get("direction") == "out" and str(h.get("author") or "").startswith("ai:")
+               and "?" in str(h.get("body") or ""))
+
+
+def ficha_viagem(lead: dict[str, Any], historico: list[dict[str, Any]], intent: str | None = None) -> str:
+    """Bloco "[ficha da viagem: uso interno]": o que já se sabe e o que falta dos 4 essenciais (quando, quem, perfil,
+    hospedagem/orçamento), complementares, perguntas de descoberta já feitas e a orientação do próximo passo.
+    Calculado pelo código a partir do lead e do histórico já carregado. Cliente já em Dubai (in_trip_support) = ""."""
+    if intent == "in_trip_support":
+        return ""
+    f = _ficha_notas(lead.get("notes"))
+
+    def _v(*vals: Any) -> str:
+        return "; ".join(_valor_ficha(v) for v in vals if v not in (None, "", []))
+
+    quando = _v(lead.get("travel_dates"), f.get("quando") and f"quando={f['quando']}", f.get("noites") and f"noites={f['noites']}")
+    pax = []
+    if lead.get("pax_adults"):
+        pax.append(f"adultos={lead['pax_adults']}")
+    if lead.get("pax_children"):
+        pax.append(f"criancas={lead['pax_children']}")
+    quem = _v(*pax, f.get("idades") and f"idades={f['idades']}")
+    perfil = _v(lead.get("occasion") and f"ocasiao={lead['occasion']}", lead.get("segment") and f"segmento={lead['segment']}",
+                f.get("perfil") and f"perfil={f['perfil']}")
+    orcamento = " a ".join(str(lead[k]) for k in ("budget_usd_min", "budget_usd_max") if lead.get(k) is not None)
+    hotel = _v(orcamento and f"orcamento_usd={orcamento}", f.get("hotel") and f"hotel={f['hotel']}")
+    essenciais = (("quando", quando), ("quem viaja", quem), ("perfil/ocasião", perfil), ("hospedagem/orçamento", hotel))
+    complementares = (("origem", _v(f.get("origem"))), ("interesses", _v(f.get("interesses"))))
+    n = _perguntas_feitas(historico)
+    linhas = ["[ficha da viagem: uso interno]"]
+    linhas += [f"{nome}: {valor}" if valor else f"{nome}: FALTA" for nome, valor in essenciais]
+    if lead.get("pax_children") and not f.get("idades"):
+        linhas.append("idades das crianças: FALTA")
+    linhas += [f"{nome} (complementar): {valor or 'não sabe'}" for nome, valor in complementares]
+    linhas.append(f"perguntas_de_descoberta_feitas={n}")
+    faltam = [nome for nome, valor in essenciais if not valor]
+    if (quando and quem and perfil) or n >= FICHA_MAX_PERGUNTAS:
+        linhas.append("orientação: a próxima resposta mostra um rascunho de roteiro (leia trip_options antes), sem nova pergunta "
+                      "de descoberta; no máximo um ajuste" + ("; sem nível de hotel, assuma 5 estrelas e diga que ajusta" if not hotel else ""))
+    elif faltam:
+        linhas.append(f"orientação: falta {', '.join(faltam)}; no máximo uma pergunta, pelo primeiro essencial que falta "
+                      "(pode juntar dois numa frase natural), sempre depois de uma dica ou de um pedaço do roteiro")
+    return "\n".join(linhas)
+
+
 # humano acionado e ainda ausente: a Huda segue atendendo, mas a frase ao cliente é natural e não promete o que não foi pedido
 HANDOFF_PENDING_NOTE = (" humano_acionado_mas_ausente=True (a equipe ainda não respondeu: continue atendendo com o que sabe; não prometa de "
                         "novo que vai confirmar; se for falar do acompanhamento, diga só que a equipe em Dubai acompanha o pedido, sem "
@@ -95,7 +165,7 @@ class ConsultantAgent(BaseAgent):
     max_turns = 10
     allowed = (
         *names("crm", "find_lead", "update_lead", "record_consent", "conversation_history", "lead_bookings", "schedule_followup", "promise_proposal", "proposal_queue", "mark_proposal"),
-        *names("catalog", "search_catalog", "get_item", "seasonal_price", "low_occupancy_hotels"),
+        *names("catalog", "search_catalog", "get_item", "trip_options", "seasonal_price", "low_occupancy_hotels"),
         *names("quotes", "build_quote", "render_quote_pdf", "accept_quote"),
         *names("payments", "create_payment_link", "payment_status"),
         *names("knowledge", "search_knowledge"),
@@ -166,6 +236,7 @@ class ConsultantAgent(BaseAgent):
             notes.append(f"Resposta da equipe: {brief[:4000]}\nVocê tinha ficado de confirmar isso com a equipe. Escreva agora ao cliente, no seu tom e no "
                          "idioma dele, a resposta com essa informação (sem copiar o texto da equipe ao pé da letra se ele não estiver no idioma ou no tom "
                          "da conversa) e um próximo passo concreto. Não diga que a mensagem veio de um painel nem cite processos internos.")
+        ficha = ficha_viagem(lead, history, triage.get("intent"))   # fora dos blocos do cliente; valores neutralizados
         user_prompt = (
             f"[contexto] lead_id={lead['id']} conversation_id={conv['id']} canal={event['channel']} mercado={market_code} "
             f"idioma_detectado={triage.get('language')} intent={triage.get('intent')} urgencia={triage.get('urgency')} primeira_mensagem={first_time} "
@@ -173,6 +244,7 @@ class ConsultantAgent(BaseAgent):
             f"{HANDOFF_PENDING_NOTE if triage.get('handoff_pending') else ''}\n"
             f"{guardrails.DATA_RULE}\n"
             f"[perfil do lead]\n{guardrails.untrusted('perfil_lead', json.dumps(profile, default=str, ensure_ascii=False), 3000)}\n"
+            f"{ficha + chr(10) if ficha else ''}"
             f"[histórico da conversa — NÃO repita perguntas já feitas nem se apresente de novo]\n{guardrails.untrusted('historico', hist_txt, 12000)}\n"
             f"{'[última mensagem do cliente — você retorna agora com a confirmação da equipe]' if brief else '[mensagem do cliente agora]'}\n"
             f"{guardrails.untrusted('mensagem_cliente', event.get('text', ''))}"
