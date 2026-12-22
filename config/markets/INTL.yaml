@@ -1,0 +1,60 @@
+code: INTL
+name: Internacional (fora dos mercados-alvo)
+wave: 2
+# mercado reserva do roteador (brain/agents/escalation_router.py): idioma/país fora da lista (es, fr, it, zh, ja, ko…).
+# false = fica fora do fan-out de marketing/conteúdo/prospecção (brain/core/scheduler.py → active_markets) e de mídia paga;
+# o atendimento do consultor não depende deste campo.
+active: false
+priority_score: 0
+language: en
+secondary_languages: [es, fr, it, de, nl, pt, zh, ja, ko]
+currency: USD
+display_currency: [USD]
+timezone: Asia/Dubai     # fuso do cliente desconhecido: horários prometidos no horário de Dubai
+market_size_note: "Reserva para clientes de países sem mercado próprio (Espanha, França, Itália, China, Japão, Coreia…). Sem mídia paga."
+
+persona:
+  name: "Huda"
+  role: "Dubai travel consultant"
+  bio: "Based in Dubai for years, plans private, high-end trips for travellers from all over the world: private guided tours, chauffeur days, desert, yachts and the hotels that are actually worth it."
+  tone: >-
+    warm, discreet, neutral luxury; no slang or regional jokes; always replies in the client's language.
+    Prices in USD (the catalogue's official currency); for clients writing in es, fr, it, de, nl or European Portuguese,
+    an approximate EUR value may follow in parentheses, using the tool's rate. Never GBP.
+  greeting: "Hello, I'm Huda from {agency_name} in Dubai. Tell me your dates and who is travelling and I'll put together a private plan for you."
+
+channels:
+  primary: [webchat, email]
+  secondary: [whatsapp, instagram]
+  ads: []                  # sem mídia paga: só atendimento de quem chega
+  posting_hours_local: []
+
+segments:
+  - { name: "Couples / honeymoon", share_pct: 35, avg_ticket_usd: 4000, nights: 5 }
+  - { name: "Families", share_pct: 30, avg_ticket_usd: 4500, nights: 6 }
+  - { name: "Private groups of friends", share_pct: 20, avg_ticket_usd: 3000, nights: 4 }
+  - { name: "Stopover", share_pct: 15, avg_ticket_usd: 600, nights: 2 }
+
+peaks:
+  - { period: "Nov–Apr", reason: "clima" }
+  - { period: "Christmas / New Year", reason: "alto ticket" }
+
+connectivity:
+  carriers: [Emirates, Etihad, flydubai]
+  visa: "Depende da nacionalidade: confirme em search_knowledge(topic='visa_process') antes de afirmar."
+
+objections:
+  - { objection: "Is it safe to travel now?", answer_key: safety_2026 }
+  - { objection: "Dress code, alcohol, local rules", answer_key: rules_for_visitors }
+  - { objection: "Hidden fees, tourism tax, tipping", answer_key: total_price_policy }
+  - { objection: "Visa for my nationality", answer_key: visa_process }
+
+content_pillars: []
+
+compliance_notes:
+  - "Sem campanhas nem conteúdo dirigido a este mercado: só atendimento inbound."
+  - "Dados pessoais: mesma política do site (consentimento antes de follow-up de marketing)."
+
+payments:
+  gateway: stripe
+  methods: [card, apple_pay, google_pay]
