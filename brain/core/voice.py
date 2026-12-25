@@ -1,22 +1,32 @@
-"""Huda responde em nota de voz no WhatsApp (OpenAI TTS gpt-4o-mini-tts, a mesma tecnologia da rádio).
+"""Huda responde em nota de voz no WhatsApp, como uma consultora que grava um áudio (não a leitura do texto escrito).
 
 Quando (decidir_voz, chamado pelo consultor antes de responder; só canal "whatsapp" e HUDA_VOICE_REPLIES ligado):
   (a) a última mensagem do cliente foi áudio (inbound["audio"], marcado pelos dois canais do WhatsApp); ou
   (b) o cliente pediu resposta em áudio ("manda um áudio", "send a voice note"…, nos idiomas atendidos): liga a preferência
       do contato em Redis (VOICE_PREF_KEY, 30 dias, renovada a cada pedido) até ele pedir texto ("pode escrever",
       "text please"…), que apaga a preferência. Pedido de texto vence, mesmo vindo num áudio.
-Como (whatsapp_voz em brain/channels/__init__.py): texto_falado() faz a versão falada da resposta final (sem markdown,
-  emoji, URL, e-mail nem código interno; moedas por extenso; até ~900 caracteres, se maior resume e convida a ler o
-  texto) → sintetizar() (POST /v1/audio/speech, response_format "opus" = Ogg/Opus de nota de voz, sem ffmpeg; timeout curto
-  e 1 nova tentativa) → envio pelo mesmo canal do cliente. precisa_texto() decide se o texto escrito vai junto (link,
-  valor, lista > 3 itens, código de reserva, e-mail ou > 900 caracteres). Falhou o TTS ou o envio do áudio: vai o texto.
-Custo: cada síntese vira uma linha em agent_runs (agent "consultant", trigger "tts", custo estimado) — o mesmo controle
-  diário de config/budgets.yaml (tokens.per_agent_daily_cap_usd.consultant); os tetos não mudam.
+Como (audio_da_resposta, chamado por _whatsapp_voz em brain/channels/__init__.py):
+  1. roteiro de fala: roteiro_de_fala() pede a um LLM (HUDA_VOICE_SCRIPT_MODEL, system prompt prompts/huda_voz.md) o que a
+     Huda FALA no áudio, a partir da resposta final escrita, da última mensagem do cliente, do nome dele e de
+     [texto_vai_junto] (precisa_texto); limpar_roteiro() tira marcação fora da lista (no máximo 2 de MARCACOES), emoji,
+     markdown, URL, e-mail, aspas e travessão. LLM falhou, timeout, vazio ou longo demais → texto_falado() (versão falada
+     do texto escrito, sem marcações: sem markdown, emoji, URL, e-mail nem código interno; moedas por extenso; até ~900
+     caracteres, se maior resume e convida a ler o texto).
+  2. ElevenLabs (HUDA_TTS_ENGINE "elevenlabs" e ELEVENLABS_API_KEY): voz desenhada da Huda por idioma (HUDA_ELEVEN_VOICES),
+     HUDA_ELEVEN_MODEL e depois HUDA_ELEVEN_MODEL_RESERVES; resposta já em Ogg/Opus 48 kHz (nota de voz, sem ffmpeg).
+  3. reserva OpenAI TTS (POST /v1/audio/speech, gpt-4o-mini-tts, response_format "opus"; timeout curto e 1 nova tentativa),
+     com as marcações entre colchetes removidas da fala.
+  4. texto: sem áudio (todas as sínteses falharam) ou falha no envio do áudio → vai o texto escrito.
+  Envio pelo mesmo canal do cliente. precisa_texto() decide se o texto escrito vai junto (link, valor, lista > 3 itens,
+  código de reserva, e-mail ou > 900 caracteres).
+Custo: roteiro (trigger "voice_script") e cada síntese (trigger "tts") viram linhas em agent_runs (agent "consultant", custo
+  estimado) — o mesmo controle diário de config/budgets.yaml (tokens.per_agent_daily_cap_usd.consultant); os tetos não mudam.
 A instrução de interpretação não menciona tecnologia: a Huda nunca se identifica como IA.
 """
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import re
 import time
@@ -45,9 +55,32 @@ TTS_USD_PER_MINUTE = 0.015
 TTS_USD_PER_INPUT_TOKEN = 0.60 / 1_000_000
 CHARS_PER_MINUTE = 900
 
+# ElevenLabs (motor principal): resposta já em Ogg/Opus mono 48 kHz, pronta para nota de voz do WhatsApp
+ELEVEN_URL = "https://api.elevenlabs.io/v1/text-to-speech/{voice_id}"
+ELEVEN_OUTPUT_FORMAT = "opus_48000_64"
+ELEVEN_TIMEOUT_S = 25.0          # por chamada
+ELEVEN_ATTEMPTS = 2              # por modelo, só em 429/5xx/timeout (1 tentativa + 1 nova)
+ELEVEN_USD_PER_CHAR = 0.00018    # estimativa pelo plano Pro, cálculo a confirmar
+ELEVEN_VOICES_DEFAULT = {"pt": "QDLlvMCaKBggjjEgVcBl", "ar": "kZB4mRjxSUWvGuVR8QD6", "default": "4UTEoXRrUN9duJLPcF2U"}
+
+# roteiro de fala (LLM): o que a Huda fala no áudio, a partir da resposta escrita (prompts/huda_voz.md)
+SCRIPT_PROMPT = "huda_voz"
+SCRIPT_MAX_TOKENS = 600
+SCRIPT_TIMEOUT_S = 15.0          # 1 tentativa; falhou, vale o texto_falado
+SCRIPT_TEMPERATURE = 0.5
+SCRIPT_MAX_CHARS = 1200
+SCRIPT_MAX_CLIENT_CHARS = 1500
+# modelos que recusam temperature ("temperature is deprecated for this model")
+SEM_TEMPERATURE = ("claude-sonnet-5", "claude-opus-5")
+MARCACOES = ("warmly", "chuckles", "laughs", "short pause", "thoughtful", "excited", "curious", "softly")
+MAX_MARCACOES = 2
+IDIOMAS = {"pt": "português do Brasil", "en": "inglês", "ar": "árabe do Golfo", "es": "espanhol", "ru": "russo",
+           "fr": "francês", "de": "alemão", "it": "italiano", "hi": "hindi"}
+
 AUDIO_PREFIX = "[áudio do cliente, transcrito]"
-NOTA_AUDIO = ("Esta resposta vai ao cliente como nota de voz (o sistema converte o seu texto em fala): escreva como quem "
-              "fala, frases curtas e naturais, sem listas, emojis nem markdown. Nunca diga que não consegue mandar áudio.")
+NOTA_AUDIO = ("Esta resposta também vai ao cliente como nota de voz: a fala é montada a partir do seu texto, então escreva a "
+              "mensagem normal de WhatsApp, curta, calorosa e sem listas longas, emojis nem markdown. Nunca diga que não "
+              "consegue mandar áudio.")
 
 LANGS = ("pt", "en", "es", "ar", "ru", "fr", "de", "it", "hi")
 ACCENTS = {
@@ -379,19 +412,117 @@ def custo_estimado(chars: int) -> float:
     return round(chars / CHARS_PER_MINUTE * TTS_USD_PER_MINUTE + chars / 4 * TTS_USD_PER_INPUT_TOKEN, 5)
 
 
-async def _registrar(status: str, chars: int, model: str, ms: int, erro: str | None = None) -> None:
-    """agent_runs (agent consultant, trigger tts): entra no gasto diário do consultor (config/budgets.yaml). Falha só loga."""
+def custo_eleven(chars: int) -> float:
+    return round(chars * ELEVEN_USD_PER_CHAR, 5)
+
+
+async def _registrar(status: str, chars: int, model: str, ms: int, erro: str | None = None,
+                     custo: float | None = None) -> None:
+    """agent_runs (agent consultant, trigger tts): entra no gasto diário do consultor (config/budgets.yaml). Falha só loga.
+    custo = estimativa do motor usado (None = estimativa da OpenAI TTS)."""
     try:
         await db.log_agent_run(agent="consultant", department="customer_care", trigger="tts", model=model,
                                input_summary=f"tts {chars} caracteres", status=status,
-                               cost_usd=custo_estimado(chars) if status == "ok" else 0.0, duration_ms=ms, error=erro)
+                               cost_usd=(custo_estimado(chars) if custo is None else custo) if status == "ok" else 0.0,
+                               duration_ms=ms, error=erro)
     except Exception as exc:  # noqa: BLE001
         log.warning("tts_cost_log_failed", error=type(exc).__name__)
 
 
+_MARCACAO_RX = re.compile(r"\[([^\[\]\n]{0,60})\]")
+
+
+def sem_marcacoes(speech: str) -> str:
+    """Fala sem as marcações de interpretação entre colchetes (a OpenAI TTS as leria em voz alta)."""
+    t = _MARCACAO_RX.sub(" ", speech or "")
+    t = re.sub(r"\s+([,.!?;:…])", r"\1", re.sub(r"\s+", " ", t)).strip()
+    return t.lstrip(",;: ").strip()
+
+
+def vozes_eleven() -> dict[str, str]:
+    """HUDA_ELEVEN_VOICES (JSON idioma → id de voz). JSON inválido → padrão (nunca derruba a resposta)."""
+    try:
+        vozes = json.loads(get_settings().huda_eleven_voices or "{}")
+        if isinstance(vozes, dict) and vozes:
+            return {str(k).lower(): str(v) for k, v in vozes.items() if v}
+    except (TypeError, ValueError):
+        log.warning("eleven_voices_invalid")
+    return dict(ELEVEN_VOICES_DEFAULT)
+
+
+def voz_eleven(language: str | None) -> str:
+    """Voz da Huda na ElevenLabs para o idioma; idioma sem entrada usa "default" (voz internacional)."""
+    vozes = vozes_eleven()
+    code = (language or "").strip().split("-")[0].split("_")[0].lower()
+    return vozes.get(code) or vozes.get("default") or ELEVEN_VOICES_DEFAULT["default"]
+
+
+def modelos_eleven() -> list[str]:
+    """HUDA_ELEVEN_MODEL e depois HUDA_ELEVEN_MODEL_RESERVES (vírgula), sem repetir."""
+    s = get_settings()
+    out: list[str] = []
+    for m in [s.huda_eleven_model, *str(s.huda_eleven_model_reserves or "").split(",")]:
+        m = (m or "").strip()
+        if m and m not in out:
+            out.append(m)
+    return out
+
+
+async def _sintetizar_eleven(speech: str, language: str | None, key: str) -> bytes | None:
+    """Fala (com marcações permitidas) → Ogg/Opus pela ElevenLabs. Modelos em ordem; 429/5xx/timeout: 1 nova tentativa no
+    mesmo modelo; outro erro (401/403/422…): próximo modelo. Só vale resposta 200 que comece com b"OggS". Tudo falhou → None."""
+    voice_id = voz_eleven(language)
+    url = ELEVEN_URL.format(voice_id=voice_id)
+    t0, erro, ultimo = time.perf_counter(), "", ""
+    for model in modelos_eleven():
+        ultimo = model
+        body = {"text": speech, "model_id": model, "voice_settings": {"stability": 0.5}}
+        for attempt in range(1, ELEVEN_ATTEMPTS + 1):
+            try:
+                async with httpx.AsyncClient(timeout=ELEVEN_TIMEOUT_S) as c:
+                    r = await c.post(url, params={"output_format": ELEVEN_OUTPUT_FORMAT},
+                                     headers={"xi-api-key": key}, json=body)
+            except httpx.HTTPError as exc:
+                erro = type(exc).__name__
+                log.warning("tts_failed", engine="elevenlabs", model=model, voice=voice_id, attempt=attempt, error=erro)
+                continue
+            if r.status_code == 200 and r.content.startswith(b"OggS"):
+                ms = int((time.perf_counter() - t0) * 1000)
+                log.info("tts_ok", engine="elevenlabs", model=model, voice=voice_id, chars=len(speech), ms=ms)
+                await _registrar("ok", len(speech), model, ms, custo=custo_eleven(len(speech)))
+                return r.content
+            if r.status_code == 200:
+                erro = "resposta sem OggS"
+                log.warning("tts_failed", engine="elevenlabs", model=model, voice=voice_id, attempt=attempt, error=erro,
+                            content_type=r.headers.get("content-type"))
+                break
+            erro = f"HTTP {r.status_code}"
+            log.warning("tts_failed", engine="elevenlabs", model=model, voice=voice_id, attempt=attempt,
+                        status=r.status_code, body=r.text[:200])
+            if r.status_code != 429 and r.status_code < 500:
+                break   # voz/modelo recusado (401/403/422…): próximo modelo
+    log.error("tts_gave_up", engine="elevenlabs", error=erro, chars=len(speech))
+    await _registrar("error", len(speech), ultimo or "elevenlabs", int((time.perf_counter() - t0) * 1000), erro)
+    return None
+
+
 async def sintetizar(speech: str, language: str | None = None) -> bytes | None:
-    """Fala → Ogg/Opus (nota de voz do WhatsApp) pela OpenAI. Timeout curto e 1 nova tentativa (4xx que não seja 429 não
-    repete). Sem chave, vazio ou falha → None (registrada em log e em agent_runs; quem chama manda o texto)."""
+    """Fala → Ogg/Opus (nota de voz do WhatsApp). ElevenLabs primeiro (HUDA_TTS_ENGINE "elevenlabs" e ELEVENLABS_API_KEY);
+    sem ela ou se todas as tentativas falharem, OpenAI TTS com a fala sem marcações. Vazio ou tudo falhou → None."""
+    if not (speech or "").strip():
+        return None
+    s = get_settings()
+    eleven_key = os.getenv("ELEVENLABS_API_KEY", "").strip()
+    if (s.huda_tts_engine or "").strip().lower() == "elevenlabs" and eleven_key:
+        audio = await _sintetizar_eleven(speech, language, eleven_key)
+        if audio:
+            return audio
+    return await _sintetizar_openai(sem_marcacoes(speech), language)
+
+
+async def _sintetizar_openai(speech: str, language: str | None = None) -> bytes | None:
+    """Fala → Ogg/Opus pela OpenAI. Timeout curto e 1 nova tentativa (4xx que não seja 429 não repete). Sem chave, vazio
+    ou falha → None (registrada em log e em agent_runs; quem chama manda o texto)."""
     s = get_settings()
     key = os.getenv("OPENAI_API_KEY", "").strip()
     if not speech.strip():
@@ -407,7 +538,9 @@ async def sintetizar(speech: str, language: str | None = None) -> bytes | None:
             async with httpx.AsyncClient(timeout=TTS_TIMEOUT_S) as c:
                 r = await c.post(TTS_URL, headers={"Authorization": f"Bearer {key}"}, json=body)
             if r.status_code < 400 and r.content:
-                await _registrar("ok", len(speech), s.huda_tts_model, int((time.perf_counter() - t0) * 1000))
+                ms = int((time.perf_counter() - t0) * 1000)
+                log.info("tts_ok", engine="openai", model=s.huda_tts_model, voice=s.huda_tts_voice, chars=len(speech), ms=ms)
+                await _registrar("ok", len(speech), s.huda_tts_model, ms)
                 return r.content
             erro = f"HTTP {r.status_code}"
             log.warning("tts_failed", attempt=attempt, status=r.status_code, body=r.text[:200])
@@ -421,9 +554,125 @@ async def sintetizar(speech: str, language: str | None = None) -> bytes | None:
     return None
 
 
-async def audio_da_resposta(text: str, language: str | None = None) -> bytes | None:
-    """Resposta final → áudio pronto para enviar, ou None (fala vazia depois da limpeza, sem chave ou TTS falhou)."""
-    speech = texto_falado(text, language)
+# ───────────────────────── roteiro de fala (LLM) ─────────────────────────
+_ASPAS_RX = re.compile(r"[\"“”„«»]")
+_ASPAS_PONTAS = "'‘’‚‹›"
+
+
+def limpar_roteiro(text: str) -> str | None:
+    """Pós-limpeza do roteiro do LLM: só marcações de MARCACOES (no máximo MAX_MARCACOES; as excedentes e as fora da lista
+    saem), sem emoji, markdown, URL, e-mail, aspas nem travessão/meia-risca (viram vírgula), numa linha só.
+    Vazio ou mais de SCRIPT_MAX_CHARS → None (quem chama usa o texto_falado)."""
+    t = _MD_LINK_RX.sub(r"\1", text or "")
+    t = _URL_RX.sub("", t)
+    t = _EMAIL_RX.sub("", t)
+    usadas = 0
+
+    def _marcacao(m: re.Match[str]) -> str:
+        nonlocal usadas
+        nome = re.sub(r"\s+", " ", m.group(1)).strip().lower()
+        if nome in MARCACOES and usadas < MAX_MARCACOES:
+            usadas += 1
+            return f"[{nome}]"
+        return " "
+
+    t = _MARCACAO_RX.sub(_marcacao, t)
+    t = _sem_emoji(t)
+    t = _HEADING_RX.sub("", t)
+    t = _BULLET_RX.sub("", t)
+    for _ in range(2):
+        t = _EMPHASIS_RX.sub(r"\2", t)
+    t = t.replace("**", "").replace("__", "").replace("`", "").replace("*", "").replace("#", "")
+    t = _ASPAS_RX.sub("", t)
+    t = re.sub(r"\s*[—–]\s*", ", ", t)
+    t = re.sub(r"\s+", " ", t)
+    t = re.sub(r"\s+([,.!?;:…])", r"\1", t)
+    t = re.sub(r",(\s*[,.!?;:…])", r"\1", t)            # vírgula do travessão colada em outra pontuação
+    t = t.strip().strip(_ASPAS_PONTAS).strip().lstrip(",;: ").strip()
+    if not t or not any(ch.isalnum() for ch in _MARCACAO_RX.sub("", t)) or len(t) > SCRIPT_MAX_CHARS:
+        return None
+    return t
+
+
+def mensagem_roteiro(text: str, language: str | None, cliente_msg: str | None, nome: str | None,
+                     texto_vai_junto: bool) -> str:
+    """Mensagem do usuário ao modelo do roteiro (formato fixo; o system prompt é prompts/huda_voz.md)."""
+    idioma = IDIOMAS[lang2(language)]
+    cliente = (cliente_msg or "").strip()[:SCRIPT_MAX_CLIENT_CHARS] or "(não disponível)"
+    return (f"[idioma] {idioma}\n[nome do cliente] {(nome or '').strip() or 'não sei'}\n"
+            f"[texto_vai_junto] {'sim' if texto_vai_junto else 'não'}\n"
+            f"[última mensagem do cliente]\n{cliente}\n[sua mensagem escrita]\n{text}")
+
+
+def _anthropic() -> Any:
+    """Cliente Anthropic do roteiro (o mesmo SDK do agent_base): 1 tentativa, timeout curto."""
+    from anthropic import AsyncAnthropic  # import tardio
+
+    return AsyncAnthropic(api_key=get_settings().anthropic_api_key, timeout=SCRIPT_TIMEOUT_S, max_retries=0)
+
+
+async def _registrar_roteiro(status: str, model: str, ms: int, tin: int = 0, tout: int = 0, chars: int = 0,
+                             erro: str | None = None) -> None:
+    """agent_runs (agent consultant, trigger voice_script): entra no mesmo teto diário do consultor. Falha só loga."""
+    from brain.core.agent_base import _estimate_cost  # import tardio (agent_base carrega o SDK)
+
+    try:
+        await db.log_agent_run(agent="consultant", department="customer_care", trigger="voice_script", model=model,
+                               input_summary=f"roteiro de fala, {chars} caracteres", status=status, tokens_in=tin,
+                               tokens_out=tout, cost_usd=_estimate_cost(model, tin, tout), duration_ms=ms, error=erro)
+    except Exception as exc:  # noqa: BLE001
+        log.warning("voice_script_cost_log_failed", error=type(exc).__name__)
+
+
+async def roteiro_de_fala(text: str, language: str | None, cliente_msg: str | None = None, nome: str | None = None, *,
+                          texto_vai_junto: bool) -> str | None:
+    """Roteiro do que a Huda FALA no áudio, escrito por LLM a partir da resposta final (prompts/huda_voz.md), já limpo
+    (limpar_roteiro). Sem chave, LLM falhou, timeout, vazio ou longo demais → None (quem chama usa o texto_falado)."""
+    s = get_settings()
+    if not (text or "").strip():
+        return None
+    if not (s.anthropic_api_key or "").strip():
+        log.warning("voice_script_no_key")
+        return None
+    model = (s.huda_voice_script_model or s.model_work).strip()
+    t0 = time.perf_counter()
+    try:
+        from brain.core.prompts import render  # import tardio
+
+        kwargs: dict[str, Any] = {
+            "model": model, "max_tokens": SCRIPT_MAX_TOKENS, "system": render(SCRIPT_PROMPT),
+            "messages": [{"role": "user", "content": mensagem_roteiro(text, language, cliente_msg, nome, texto_vai_junto)}],
+        }
+        if not model.startswith(SEM_TEMPERATURE):
+            kwargs["temperature"] = SCRIPT_TEMPERATURE
+        resp = await asyncio.wait_for(_anthropic().messages.create(**kwargs), timeout=SCRIPT_TIMEOUT_S)
+    except Exception as exc:  # noqa: BLE001 — inclui timeout: vale o texto_falado
+        erro = type(exc).__name__
+        log.warning("voice_script_failed", model=model, error=erro)
+        await _registrar_roteiro("error", model, int((time.perf_counter() - t0) * 1000), erro=erro)
+        return None
+    bruto = "".join(getattr(b, "text", "") or "" for b in (resp.content or []) if getattr(b, "type", None) == "text")
+    usage = getattr(resp, "usage", None)
+    tin, tout = int(getattr(usage, "input_tokens", 0) or 0), int(getattr(usage, "output_tokens", 0) or 0)
+    ms = int((time.perf_counter() - t0) * 1000)
+    roteiro = limpar_roteiro(bruto)
+    if roteiro is None:
+        log.warning("voice_script_rejected", model=model, chars=len(bruto), ms=ms)
+        await _registrar_roteiro("error", model, ms, tin, tout, len(bruto), "roteiro vazio ou longo demais")
+        return None
+    log.info("voice_script_ok", model=model, chars=len(roteiro), ms=ms)
+    await _registrar_roteiro("ok", model, ms, tin, tout, len(roteiro))
+    return roteiro
+
+
+async def audio_da_resposta(text: str, language: str | None = None, cliente_msg: str | None = None,
+                            nome: str | None = None) -> bytes | None:
+    """Resposta final → áudio pronto para enviar, ou None (fala vazia depois da limpeza, sem chave ou TTS falhou).
+    Roteiro de fala do LLM; se ele falhar, a versão falada do texto escrito (texto_falado, sem marcações)."""
+    junto = precisa_texto(text)
+    speech = await roteiro_de_fala(text, language, cliente_msg, nome, texto_vai_junto=junto)
+    if not speech:
+        speech = texto_falado(text, language)
     if not speech:
         return None
     return await sintetizar(speech, language)
