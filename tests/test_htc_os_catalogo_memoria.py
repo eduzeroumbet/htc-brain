@@ -388,6 +388,59 @@ def test_prompt_do_consultor_preco_null_e_variantes():
     assert "IA" not in paragrafo.split()
 
 
+# ───────────────────────── variação pelo tamanho do grupo ─────────────────────────
+
+AUH = {"code": "TOUR-AUH", "type": "tour", "title_pt": "Abu Dhabi dia inteiro", "emirate": "Abu Dhabi", "price_usd": 400,
+       "pricing": "veiculo",
+       "variants": [{"code": "AUH-BUS", "label": "Mini Bus até 35 pessoas", "capacity": None, "price_usd": 900, "pricing": "veiculo"},
+                    {"code": "AUH-SUV", "label": "SUV", "capacity": None, "price_usd": 550, "pricing": "veiculo"},
+                    {"code": "AUH-SEDAN", "label": "Sedan", "capacity": None, "price_usd": 400, "pricing": "veiculo"},
+                    {"code": "AUH-VAN", "label": "Van up to 12 pax", "capacity": None, "price_usd": 700, "pricing": "veiculo"}]}
+
+
+@pytest.mark.parametrize(("variante", "cap"), [
+    ({"label": "Mini Bus até 35 pessoas"}, 35), ({"label": "Van up to 12 pax"}, 12), ({"label": "Coaster 22 seats"}, 22),
+    ({"label": "7-seater"}, 7), ({"label": "Lexus 4 pax"}, 4), ({"label": "Sedan"}, 3), ({"label": "GMC SUV"}, 6),
+    ({"label": "Hasta 8 personas"}, 8), ({"label": "X", "capacity": 10}, 10), ({"label": "Nível 124"}, None),
+])
+def test_capacidade_da_variacao(variante: dict[str, Any], cap: int | None) -> None:
+    assert catalog._capacidade(variante) == cap
+
+
+async def test_casal_nao_recebe_mini_bus_35(htc: HTC, local_db: list[str]) -> None:
+    htc.busca = {"items": [AUH]}
+    (item,) = corpo(await call_tool(catalog.search_catalog, {"query": "Abu Dhabi", "adults": 2, "children": 0}))
+    skus = [v["sku"] for v in item["variants"]]
+    assert skus[0] == "AUH-SEDAN" and item["variants"][0]["recommended"] is True
+    assert skus[-1] == "AUH-BUS" and item["variants"][-1]["note"] == "para grupos"
+    assert skus == ["AUH-SEDAN", "AUH-SUV", "AUH-VAN", "AUH-BUS"] and item["group_pax"] == 2
+    assert sum(1 for v in item["variants"] if v.get("recommended")) == 1
+
+
+async def test_grupo_de_20_escolhe_mini_bus(htc: HTC, local_db: list[str]) -> None:
+    htc.item = AUH
+    item = corpo(await call_tool(catalog.get_item, {"sku": "TOUR-AUH", "pax": 20}))
+    primeira = item["variants"][0]
+    assert primeira["sku"] == "AUH-BUS" and primeira["recommended"] is True and primeira["fits_group"] is True
+    assert "note" not in primeira
+    assert all(v["fits_group"] is False for v in item["variants"][1:])     # Van 12, SUV, Sedan: pequenas demais
+
+
+async def test_sem_pax_variantes_intactas(htc: HTC, local_db: list[str]) -> None:
+    htc.busca = {"items": [AUH]}
+    (item,) = corpo(await call_tool(catalog.search_catalog, {"query": "Abu Dhabi"}))
+    assert [v["sku"] for v in item["variants"]] == ["AUH-BUS", "AUH-SUV", "AUH-SEDAN", "AUH-VAN"]
+    assert "group_pax" not in item and all("recommended" not in v for v in item["variants"])
+
+
+def test_prompts_variacao_pelo_tamanho_do_grupo() -> None:
+    from pathlib import Path
+    raiz = Path(__file__).resolve().parents[1] / "prompts"
+    for nome in ("consultant.md", "consultant_builder.md"):
+        texto = (raiz / nome).read_text(encoding="utf-8")
+        assert "variação pelo tamanho do grupo" in texto and "nunca ofereça veículo ou passeio para 35 pessoas a um casal" in texto
+
+
 # ───────────────────────── roteiros-modelo (trip-options) e data no catálogo ─────────────────────────
 
 async def test_opcoes_viagem_sucesso(htc: HTC, token: str) -> None:

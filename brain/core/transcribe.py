@@ -6,6 +6,7 @@ Sem chave: devolve None e a Huda pede, com jeito, para escrever.
 Dica de idioma: a cada resposta no WhatsApp a Huda grava o idioma do contato em Redis (LANG_KEY, 30 dias,
 brain/core/voice.py); os dois canais (Cloud API e Evolution) leem com language_hint() e mandam no campo "language".
 Primeiro contato ou Redis fora: sem dica (o Whisper detecta sozinho).
+Vocabulário: o campo "prompt" sempre leva VOCABULARIO (nomes próprios da casa e dos destinos), nos dois provedores.
 """
 from __future__ import annotations
 
@@ -22,6 +23,9 @@ log = structlog.get_logger(__name__)
 GRAPH = "https://graph.facebook.com/v21.0"
 LANG_KEY = "huda:lang:{digits}"            # Redis: idioma ISO 639-1 do contato do WhatsApp (dica para a transcrição)
 LANG_TTL_S = 30 * 24 * 3600
+# campo "prompt" do /audio/transcriptions (Groq e OpenAI): nomes próprios que o Whisper errava (ex.: "Huda" virava "Ruda")
+VOCABULARIO = ("Huda, High Class, Dubai, Abu Dhabi, Burj Khalifa, Burj Al Arab, Atlantis, Address Downtown, "
+               "Louvre Abu Dhabi, Ferrari World, Yas Island, Palm Jumeirah, Marina, DXB, AUH")
 
 
 def lang_key(number: Any) -> str:
@@ -66,7 +70,7 @@ async def transcribe(audio: bytes, mime: str, language_hint: str | None = None) 
     if not key:
         return None
     ext = {"audio/ogg": "ogg", "audio/mpeg": "mp3", "audio/mp4": "m4a", "audio/aac": "aac", "audio/amr": "amr", "audio/wav": "wav"}.get(mime.split(";")[0], "ogg")
-    data: dict[str, Any] = {"model": model, "response_format": "json"}
+    data: dict[str, Any] = {"model": model, "response_format": "json", "prompt": VOCABULARIO}
     if _iso2(language_hint):   # "pt-BR" também vale (antes só passava com exatamente 2 letras)
         data["language"] = _iso2(language_hint)
     async with httpx.AsyncClient(timeout=90) as c:
