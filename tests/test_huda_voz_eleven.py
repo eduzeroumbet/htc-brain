@@ -126,6 +126,20 @@ def test_prompt_huda_voz_passa_intacto_pelo_render() -> None:
     assert "[texto_vai_junto]" in render("huda_voz")
 
 
+# ───────────────────────── texto vai junto: telefone ─────────────────────────
+
+def test_precisa_texto_com_telefone() -> None:
+    assert voice.precisa_texto("Se for mais rápido, pode ligar direto para +971 4 226 3224.")
+    assert voice.precisa_texto("+55 51 92010-9223")
+    assert voice.precisa_texto("Me chama no wa.me/5551920109223")
+
+
+def test_precisa_texto_sem_telefone_datas_horarios_e_numeros_pequenos() -> None:
+    assert not voice.precisa_texto("Chegamos 26/12/2026 às 04:00 com 4 pessoas")
+    assert not voice.precisa_texto("O jantar é às 15h e o show às 21h30, em 2026.")
+    assert not voice.precisa_texto("Chegamos 26.12.2026 e saímos 2026-12-30.")
+
+
 # ───────────────────────── limpeza do roteiro ─────────────────────────
 
 def test_limpar_roteiro_marcacoes_travessao_url_emoji() -> None:
