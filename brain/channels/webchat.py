@@ -68,11 +68,30 @@ async def retry_after(ip: str | None, session_id: str) -> int:
                                             s.webchat_rate_limit_session_window_s)
 
 
+async def session_retry_after(session_id: str) -> int:
+    """Só o limite por sessão (mesma chave e janela do widget). Usado pela rota de máquina do HTC OS
+    (/internal/webchat), cujo IP é sempre o do servidor do painel."""
+    s = get_settings()
+    return await bus.rate_limit_retry_after(f"rl:webchat:sess:{session_id}", s.webchat_rate_limit_session,
+                                            s.webchat_rate_limit_session_window_s)
+
+
 async def handle_post(payload: dict[str, Any]) -> int:
     await bus.publish(bus.INBOUND, {
         "channel": "webchat", "channel_user_id": payload["session_id"], "display_name": payload.get("name"),
         "email": payload.get("email"), "text": payload.get("text", ""), "market_code": payload.get("market"),
         "message_id": None, "page": payload.get("page"),
+    })
+    return 1
+
+
+async def handle_builder_post(payload: dict[str, Any]) -> int:
+    """Página "Crie seu roteiro" do HTC OS (brain/integrations/roteiro_api.py): mesmo evento do widget, com o modo e o
+    estado da montagem; a resposta sai pela mesma fila/SSE desta sessão."""
+    await bus.publish(bus.INBOUND, {
+        "channel": "webchat", "channel_user_id": payload["session_id"], "display_name": None, "email": None,
+        "text": payload.get("text", ""), "market_code": payload.get("market"), "language": payload.get("lang"),
+        "message_id": None, "page": payload.get("page"), "mode": payload.get("mode"), "builder": payload.get("builder"),
     })
     return 1
 
