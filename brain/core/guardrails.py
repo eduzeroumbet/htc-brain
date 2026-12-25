@@ -119,6 +119,12 @@ _REPORT_PARA_RX = re.compile(
     r"((that'?s|it'?s|this is|está|tá|ficou|quedó)\s+)?(logged|saved|recorded|registered|registrad[oa]|salv[oa]|guardad[oa])[.!]\s*)?"
     r"(now|agora|ahora)[,\s]+(i'?ll |i will |vou |voy a |let'?s )?(reply|respond|write|answer|responder|escrever|contestar|escribir)\s+"
     r"(to |back to |ao |à |a la |al |para [oa] )?(the |this |o |a |el |la )?(client|customer|lead|cliente)\b)", re.I)
+# a mesma instrução numa linha colada à resposta (sem linha em branco): sai só a linha, não o parágrafo inteiro
+_SELF_INSTRUCTION_LINE_RX = re.compile(
+    r"^[\s*_>]*(((good|ok|okay|done|great|alright|right|pronto|feito|ótimo|listo|hecho)[,.!\s]+)?"
+    r"((that'?s|it'?s|this is|está|tá|ficou|quedó)\s+)?(logged|saved|recorded|registered|registrad[oa]|salv[oa]|guardad[oa])[.!]\s*)?"
+    r"(now|agora|ahora)[,\s]+(i'?ll |i will |vou |voy a |let'?s )?(reply|respond|write|answer|responder|escrever|contestar|escribir)\s+"
+    r"(to |back to |ao |à |a la |al |para [oa] )?(the |this |o |a |el |la )?(client|customer|lead|cliente)\b.*$", re.I | re.M)
 # rótulo de fala no início ("Huda: Hi, I'm Huda..."): sai só o rótulo
 _SPEAKER_LABEL_RX = re.compile(r"^[\s*_>]*(huda|هدى|худа|consultant|consultora|assistant|assistente)[\s*_]*:[\s*_]*", re.I)
 # "ficha" é termo interno (bloco [ficha da viagem], "ficha framework"); a Huda nunca usa a palavra com o cliente
@@ -136,6 +142,7 @@ def strip_internal_notes(text: str) -> str:
     linha for narração do envio, só essa linha. Se nada sobrar, devolve "". O resto segue para check_reply; se sobrar
     algo que ainda vaza, check_reply bloqueia a mensagem inteira."""
     t = _SIGNATURE_LINE_RX.sub("", text or "")
+    t = _SELF_INSTRUCTION_LINE_RX.sub("", t).strip("\n")
     paras = re.split(r"\n\s*\n", t)
     keep = [p for p in paras if not (_NOTE_PARA_RX.search(p) or _TOOL_CALL_RX.search(p) or _is_narration(p)
                                      or _REPORT_PARA_RX.search(p) or _FICHA_RX.search(p))]

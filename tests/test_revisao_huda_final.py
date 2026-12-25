@@ -460,3 +460,10 @@ def test_upsert_knowledge_converte_data_texto():
     assert _as_date("2026-12") == dt.date(2026, 12, 1)
     assert _as_date("20/12/2026") == dt.date(2026, 12, 20)
     assert _as_date("") is None and _as_date(None) is None and _as_date("ontem") is None
+
+
+def test_instrucao_interna_colada_na_resposta_sai_so_a_linha() -> None:
+    txt = "Good, that's logged. Now reply to the client.\nHuda: Hi Sarah, welcome to High Class!"
+    assert strip_internal_notes(txt) == "Hi Sarah, welcome to High Class!"
+    normal = "Now that you told me the dates, I can reply with options.\nAgora vou montar o roteiro do cliente."
+    assert strip_internal_notes(normal) == normal
