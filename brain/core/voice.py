@@ -134,6 +134,10 @@ _EMAIL_RX = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
 _CODE_RX = re.compile(r"(?<![\w-])(?=[A-Z0-9-]*\d)(?=[A-Z0-9-]*[A-Z])[A-Z0-9][A-Z0-9-]{4,}(?![\w-])")
 _BOOKING_WORDS_RX = re.compile(r"(c[oó]digo de reserva|booking (ref|reference|code)|confirmation (number|code)|localizador|"
                                r"\bpnr\b|n[uú]mero da reserva|n[uú]mero de reserva|номер бронирования|رقم الحجز)", re.I)
+# telefone: começa com + ou dígito, 8+ dígitos no total, com espaço, hífen, ponto ou parênteses entre eles
+# (+971 4 226 3224, +55 51 92010-9223); "26/12/2026", "04:00", "21h30" e "4 pessoas" não fecham 8 dígitos
+_PHONE_RX = re.compile(r"(?<![\w+])\+?\d(?:[ \t.()-]*\d){7,}(?!\d)")
+_DATE_LIKE_RX = re.compile(r"\d{1,4}[.-]\d{1,2}[.-]\d{1,4}")                 # 26.12.2026, 2026-12-26: data, não telefone
 _BULLET_RX = re.compile(r"(?m)^[ \t]*(?:[-*•▪◦·]|\d{1,2}[.)])[ \t]+")
 _DAY_LINE_RX = re.compile(r"(?mi)^[ \t]*(?:[-*•]\s*)?(?:dia|day|día|jour|tag|giorno|день|اليوم|din)\s*\d{1,2}\b")
 _EMPHASIS_RX = re.compile(r"(\*\*|__|\*|_|~~|`+)(?=\S)(.+?)(?<=\S)\1")
@@ -244,10 +248,12 @@ def texto_falado(text: str, language: str | None = None) -> str:
 
 
 def precisa_texto(text: str) -> bool:
-    """O texto escrito vai junto com o áudio: link, preço/valor, lista com mais de 3 itens, código de reserva, e-mail ou
-    mais de SPEECH_MAX_CHARS caracteres. Fora isso, só o áudio."""
+    """O texto escrito vai junto com o áudio: link, preço/valor, telefone, lista com mais de 3 itens, código de reserva,
+    e-mail ou mais de SPEECH_MAX_CHARS caracteres. Fora isso, só o áudio."""
     t = text or ""
     if len(t) > SPEECH_MAX_CHARS:
+        return True
+    if any(not _DATE_LIKE_RX.fullmatch(m.group(0).strip()) for m in _PHONE_RX.finditer(t)):
         return True
     if _URL_RX.search(t) or _MD_LINK_RX.search(t) or _DOMAIN_RX.search(_EMAIL_RX.sub("", t)):
         return True
