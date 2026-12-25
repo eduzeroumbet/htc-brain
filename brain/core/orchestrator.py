@@ -16,7 +16,7 @@ import structlog
 
 from brain.channels import dispatch, email as email_ch, whatsapp_send
 from brain.core import bus, consent, db, descadastro, guardrails, handoff, registry, retry
-from brain.settings import ceo_whatsapp_valido, escalation_config, get_settings
+from brain.settings import active_markets, ceo_whatsapp_valido, escalation_config, get_settings
 
 log = structlog.get_logger(__name__)
 GROUP = "brain"
@@ -182,6 +182,25 @@ async def handle_inbound(event: dict[str, Any]) -> None:
     await consultant.handle_inbound(event, triage)  # type: ignore[attr-defined]
 
 
+# ids que uma tarefa pode trazer no payload → tabela onde o prefixo curto é resolvido
+IDS_DA_TAREFA = {"lead_id": "leads", "partner_id": "partner_agencies"}
+TODOS_OS_MERCADOS = {"ALL", "TODOS", "*"}
+
+
+def _obrigatorios(fn: Any) -> list[str]:
+    """Parâmetros sem valor padrão do método da tarefa (sem self)."""
+    import inspect
+    return [n for n, p in inspect.signature(fn).parameters.items()
+            if p.default is inspect.Parameter.empty and p.kind in (p.POSITIONAL_OR_KEYWORD, p.KEYWORD_ONLY)]
+
+
+def _todos_os_mercados(valor: Any, obrigatorio: bool) -> bool:
+    """"ALL" (e sinônimos) sempre; vazio/None só quando o método exige mercado (quem aceita None já trata como global)."""
+    if valor is None or not str(valor).strip():
+        return obrigatorio
+    return str(valor).strip().upper() in TODOS_OS_MERCADOS
+
+
 async def handle_task(task: dict[str, Any]) -> None:
     agent_name, method = task["agent"], task["task"]
     if agent_name == "_channels":
@@ -205,15 +224,38 @@ async def handle_task(task: dict[str, Any]) -> None:
         return
     kwargs: dict[str, Any] = {}
     params = fn.__code__.co_varnames[: fn.__code__.co_argcount]
-    if task.get("market_code") is not None and "market_code" in params:
+    obrigatorios = _obrigatorios(fn)
+    if "market_code" in params and _todos_os_mercados(task.get("market_code"), "market_code" in obrigatorios):
+        # "ALL"/vazio (ex.: CEO delegou content_studio.daily_batch com market ALL): uma tarefa por mercado ativo,
+        # como o scheduler já faz (_fan_out). Antes: ValueError "mercado desconhecido: ALL" e DLQ.
+        mercados = active_markets()
+        for code in mercados:
+            await bus.publish(bus.TASKS, {**task, "market_code": code})
+        log.info("task_fan_out", agent=agent_name, task=method, requested=task.get("market_code"), markets=mercados)
+        return
+    if task.get("market_code") and "market_code" in params:
         kwargs["market_code"] = task["market_code"]
     if task.get("note") and "note" in params:
         kwargs["note"] = task["note"]
-    if method == "followup":
-        kwargs = {"lead_id": task["lead_id"], "note": task.get("note", "")}
-    for key in ("lead_id", "partner_id", "text"):
-        if task.get(key) and key in params and key not in kwargs:
-            kwargs[key] = task[key]
+    if "note" in obrigatorios:   # ex.: consultant.followup(lead_id, note): nota vazia é válida
+        kwargs.setdefault("note", "")
+    for key, tabela in IDS_DA_TAREFA.items():
+        if task.get(key) and key in params:
+            # id vindo de texto (alerta mostra "lead 6f36b386"): prefixo → UUID completo; sem par único → descarta
+            full = await db.resolver_uuid(tabela, task[key])
+            if not full:
+                log.warning("task_dropped", agent=agent_name, task=method, reason=f"{key}_invalido",
+                            value=str(task[key])[:40], delegated_by=task.get("delegated_by"))
+                return
+            kwargs[key] = full
+    if task.get("text") and "text" in params:
+        kwargs["text"] = task["text"]
+    faltando = [p for p in obrigatorios if p not in kwargs]
+    if faltando:
+        # ex.: consultant.followup sem lead_id → antes KeyError 'lead_id' e DLQ; é tarefa mal montada, não falha passageira
+        log.warning("task_dropped", agent=agent_name, task=method, reason="faltam_campos", missing=faltando,
+                    delegated_by=task.get("delegated_by"))
+        return
     if task.get("delegated_by"):
         log.info("task_delegated", agent=agent_name, task=method, by=task["delegated_by"], tier_hint=task.get("tier_hint"))
     out = await fn(**kwargs)

@@ -15,6 +15,7 @@ Atendimento
   evento inbound (Jev → consultor) · */15min Concierge em viagem · follow-ups D+1/3/7 pela fila
   */60s transbordo para humano (alertas pendentes, atendido, SLA vencido → escalonamento)
   */60s HTC OS — reenvia ao painel os eventos que falharam (htc_os_outbox) · */5min heartbeat ao HTC OS
+  */60s WhatsApp da Huda (telefone): fora de "open" > 5 min → 1 alerta ao HTC OS por queda; aviso quando volta
 Operacional
   */30min confirma reservas e emite · */15min resolve problemas · 09:00 catálogo/preços · 18:00 campo de amanhã (motoristas, guias, resolução)
   Seg 08:30 frota · último dia 17:00 folha motoristas · Ter 09:30 renovações · 08:15 presentes
@@ -41,6 +42,7 @@ from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
 from apscheduler.triggers.interval import IntervalTrigger
 
+from brain.channels import whatsapp_phone
 from brain.core import bus, consent, db, handoff, retention
 from brain.integrations import htc_os
 from brain.settings import active_markets, agency_config
@@ -116,6 +118,7 @@ def build() -> AsyncIOScheduler:
     s.add_job(handoff.varrer, IntervalTrigger(seconds=60), id="handoff_sweep")   # transbordo: alerta ≤ 1 min, atendido, SLA vencido
     s.add_job(htc_os.reprocessar, IntervalTrigger(seconds=60), id="htc_os_outbox")   # painel HTC OS: reenvia o que falhou (desligado sem HTC_OS_URL)
     s.add_job(htc_os.heartbeat, IntervalTrigger(minutes=5), id="htc_os_heartbeat")   # sinal de vida ao HTC OS (desligado sem HTC_OS_URL)
+    s.add_job(whatsapp_phone.verificar_conexao, IntervalTrigger(seconds=60), id="wa_phone_monitor")   # telefone da Huda fora de "open" > 5 min → 1 alerta por queda
     s.add_job(retention.rodar, _cron(hour=4, minute=30), id="retention")   # logs > RETENTION_DAYS: cópia no S3 conferida → apaga
     s.add_job(enqueue, IntervalTrigger(seconds=60), args=["_channels", "poll_email"], id="poll_email")
 

@@ -361,15 +361,62 @@ async def _on_connection(data: dict[str, Any]) -> None:
         fields["number"] = _digits(data["wuid"])
     if data.get("profileName"):
         fields["profile_name"] = data["profileName"]
+    atual = await get_state()
     if state == "open":
-        fields.update(qr=None, pairing_code=None)
+        fields.update(qr=None, pairing_code=None, down_since=None, down_alerted=False)
+    elif not atual.get("down_since"):
+        fields.update(down_since=time.time(), down_alerted=False)   # começo da queda: o monitor conta 5 min daqui
     await _save_state(**fields)
     log.info("wa_phone_connection", state=state, previous=previous, reason=data.get("statusReason"))
+    if state == "open" and atual.get("down_alerted"):
+        await _avisar_conexao(voltou=True, desde=atual.get("down_since"), estado=previous)
     if state == "close" and previous != "close":
         await bus.publish(bus.ALERTS, {
             "kind": "channel", "severity": "high",
             "text": "WhatsApp da Huda (telefone) desconectou. Abra o dashboard → WhatsApp no telefone e reconecte "
                     f"(motivo: {data.get('statusReason') or 'não informado'})."})
+
+
+QUEDA_ALERTA_S = 5 * 60   # conexão fora de "open" por mais que isto → 1 alerta ao HTC OS (por queda) e aviso na volta
+
+
+async def verificar_conexao(agora: float | None = None) -> bool:
+    """Scheduler, a cada minuto. A instância (site e cartão mandam o cliente para esse número) está fora de "open" há mais
+    de QUEDA_ALERTA_S e a queda ainda não foi alertada → 1 alerta. True = alertou agora. Nunca levanta exceção."""
+    try:
+        st = await get_state()
+        desde = st.get("down_since")
+        if not st.get("state") or st["state"] == "open" or not desde or st.get("down_alerted"):
+            return False
+        if (agora if agora is not None else time.time()) - float(desde) < QUEDA_ALERTA_S:
+            return False
+        await _save_state(down_alerted=True)   # marca antes de enviar: falha no envio não vira alerta repetido
+        await _avisar_conexao(voltou=False, desde=desde, estado=st["state"])
+        return True
+    except Exception as exc:  # noqa: BLE001
+        log.error("wa_phone_monitor_failed", error=f"{type(exc).__name__}: {exc}"[:200])
+        return False
+
+
+async def _avisar_conexao(*, voltou: bool, desde: Any, estado: str | None) -> None:
+    """Alerta (queda > 5 min) ou aviso de volta: HTC OS (htc_os_outbox, evento de alerta do sistema) e stream de alertas."""
+    from brain.integrations import htc_os   # import tardio: htc_os importa o banco
+    s = get_settings()
+    numero = _digits(s.huda_phone_number) or (await get_state()).get("number") or ""
+    minutos = max(0, int((time.time() - float(desde)) // 60)) if desde else None
+    instancia = s.evolution_instance
+    if voltou:
+        texto = f"WhatsApp da Huda (instância '{instancia}') reconectou" + (f" depois de {minutos} min fora." if minutos is not None else ".")
+    else:
+        texto = (f"WhatsApp da Huda (instância '{instancia}') fora do ar há {minutos} min (estado '{estado}'). Clientes do site e do "
+                 "cartão não recebem resposta. Abra o dashboard → WhatsApp no telefone e reconecte.")
+    log.warning("wa_phone_down_alert", voltou=voltou, state=estado, minutes=minutos)
+    if htc_os.enabled():   # HTC_OS_URL vazio = integração desligada (nada vai à fila)
+        await htc_os.publicar(htc_os.montar_alerta_sistema(
+            f"wa_phone_{'up' if voltou else 'down'}:{instancia}:{int(float(desde or 0))}", texto, numero=numero,
+            trigger="wa_phone_disconnected", severity="low" if voltou else "high", resolvido=voltou))
+    if voltou:   # a queda já teve o aviso imediato no stream de alertas ("desconectou", _on_connection); a volta fecha o ciclo
+        await bus.publish(bus.ALERTS, {"kind": "channel", "severity": "low", "text": texto})
 
 
 async def _on_qrcode(data: dict[str, Any]) -> None:

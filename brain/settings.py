@@ -201,6 +201,13 @@ def budgets_config() -> dict[str, Any]:
 
 
 @lru_cache
+def agents_config() -> dict[str, Any]:
+    """config/agents.yaml: timeout_s e max_turns por agente (ausente = padrões da classe)."""
+    p = CONFIG_DIR / "agents.yaml"
+    return _load_yaml(p) if p.exists() else {}
+
+
+@lru_cache
 def alt_route_config() -> dict[str, Any]:
     return _load_yaml(CONFIG_DIR / "alt_route.yaml")
 
@@ -215,10 +222,21 @@ def handoff_config() -> dict[str, Any]:
     return _load_yaml(CONFIG_DIR / "handoff.yaml")
 
 
+def arquivo_de_sistema(p: Path) -> bool:
+    """Lixo do macOS que entra em cópias/tar sem COPYFILE_DISABLE: '._<nome>' (AppleDouble, binário) e '.DS_Store'."""
+    return p.name.startswith("._") or p.name == ".DS_Store"
+
+
+def arquivos(pasta: Path, padrao: str, recursivo: bool = False) -> list[Path]:
+    """Arquivos de config/prompts/knowledge em ordem, sem os de sistema do macOS (que não são UTF-8 e derrubavam a leitura)."""
+    achados = pasta.rglob(padrao) if recursivo else pasta.glob(padrao)
+    return sorted(p for p in achados if not arquivo_de_sistema(p))
+
+
 @lru_cache
 def markets_config() -> dict[str, dict[str, Any]]:
     out: dict[str, dict[str, Any]] = {}
-    for p in sorted((CONFIG_DIR / "markets").glob("*.yaml")):
+    for p in arquivos(CONFIG_DIR / "markets", "*.yaml"):
         data = _load_yaml(p)
         out[data["code"]] = data
     return out

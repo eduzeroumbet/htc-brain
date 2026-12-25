@@ -13,6 +13,7 @@ from pathlib import Path
 import yaml
 
 from brain.core import db
+from brain.settings import arquivos
 from brain.tools.knowledge import embed, embed_model
 
 SECRET_PATTERNS = re.compile(r"(password|senha|passwd|login\s*:|token|api[_ ]?key|secret)", re.I)
@@ -44,7 +45,7 @@ def parse(path: Path) -> tuple[dict, list[tuple[str, str]]]:
 
 async def main(directory: str, close_pool: bool = True) -> None:
     await db.pool()
-    files = sorted(Path(directory).rglob("*.md"))
+    files = arquivos(Path(directory), "*.md", recursivo=True)   # sem '._x.md' do macOS (não são UTF-8)
     total = 0
     for path in files:
         if path.name.lower() == "readme.md":
