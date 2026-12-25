@@ -81,7 +81,7 @@ async def _buscar_htc_os(args: dict[str, Any]) -> list[dict[str, Any]]:
     return out
 
 
-@tool("search_catalog", "Busca produtos ativos por tipo (hotel, experience, transfer, package, visa, insurance, esim), texto, emirado, adequação (family, honeymoon, luxury, budget, halal, vegetarian) e mercado. Preços já com markup em USD. language (pt/en/es/ar) = idioma do cliente para o nome do item. travel_date (YYYY-MM-DD, opcional) = data da atividade: item fora de temporada nessa data não volta.", {"kind": str, "query": str, "emirate": str, "suitable_for": str, "market_code": str, "max_price_usd": float, "limit": int, "language": str, "travel_date": str})
+@tool("search_catalog", "Busca produtos ativos por tipo (hotel, transfer, tour, atracao, restaurante, aeroporto, extra, insurance; experience/package/visa/esim buscam só pelo texto), texto, emirado, adequação (family, honeymoon, luxury, budget, halal, vegetarian) e mercado. Preços já com markup em USD. language (pt/en/es/ar) = idioma do cliente para o nome do item. travel_date (YYYY-MM-DD, opcional) = data da atividade: item fora de temporada nessa data não volta.", {"kind": str, "query": str, "emirate": str, "suitable_for": str, "market_code": str, "max_price_usd": float, "limit": int, "language": str, "travel_date": str})
 async def search_catalog(args: dict[str, Any]) -> dict[str, Any]:
     if htc_os.enabled():
         itens = await _buscar_htc_os(args)
