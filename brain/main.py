@@ -21,6 +21,7 @@ from brain.dashboard.api import maquina_router as whatsapp_telefone_router  # no
 from brain.dashboard.api import router as dashboard_router  # noqa: E402
 from brain.integrations import htc_os  # noqa: E402
 from brain.integrations.embed_api import router as embed_router  # noqa: E402
+from brain.integrations.roteiro_api import router as roteiro_router  # noqa: E402
 from brain.settings import arquivos, get_settings  # noqa: E402
 
 log = structlog.get_logger(__name__)
@@ -138,6 +139,7 @@ app = FastAPI(title="brain — agência 100% IA", version="0.1.0", lifespan=life
 app.include_router(dashboard_router, prefix="/api", dependencies=[Depends(require_ceo)])
 app.include_router(whatsapp_telefone_router, prefix="/api", dependencies=[Depends(require_ceo_or_htc_os)])
 app.include_router(embed_router)   # /internal/embed*: só Bearer HTC_OS_HUB_TOKEN (sem login do dashboard, fora de /api)
+app.include_router(roteiro_router)   # /internal/webchat ("Crie seu roteiro" do HTC OS): só Bearer HTC_OS_HUB_TOKEN
 
 
 @app.get("/docs/{key:path}")

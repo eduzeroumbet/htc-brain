@@ -118,9 +118,21 @@ async def _abrir_transbordos(conversation_id: str, lead_id: str, deteccoes: list
     return novos
 
 
+# "Crie seu roteiro" (webchat mode=builder): preço e proposta não viram transbordo (a equipe manda os valores depois que o
+# cliente envia o roteiro pela página); pedido de humano, reclamação, DSAR e emergência continuam valendo
+BUILDER_SEM_TRANSBORDO = {"proposal", "payment"}
+BUILDER_SEM_GATILHO = {"payment_threshold"}
+
+
+def _modo_builder(event: dict[str, Any]) -> bool:
+    return event.get("channel") == "webchat" and event.get("mode") == "builder"
+
+
 async def _transbordo(event: dict[str, Any], lead: dict[str, Any] | None, triage: dict[str, Any]) -> list[str]:
     """Pedido de humano, proposta, pagamento, reclamação ou DSAR na mensagem → evento em handoff_events + alerta à equipe."""
     deteccoes = handoff.detectar(event.get("text"), triage)
+    if _modo_builder(event):
+        deteccoes = [d for d in deteccoes if d.get("trigger") not in BUILDER_SEM_TRANSBORDO]
     if not deteccoes:
         return []
     try:
@@ -155,6 +167,8 @@ async def handle_inbound(event: dict[str, Any]) -> None:
     triage = await router.triage(event, lead)  # type: ignore[attr-defined]
 
     triggers = [t for t in triage["triggers"] if not t.endswith(":candidate")]
+    if _modo_builder(event):
+        triggers = [t for t in triggers if t not in BUILDER_SEM_GATILHO]
     if "severe_complaint:candidate" in triage["triggers"] and lead and await _severe_complaint_confirmed(str(lead["id"])):
         triggers.append("severe_complaint")
     if "vip_arrival:candidate" in triage["triggers"] and "vip_arrival" in {t["id"] for t in escalation_config()["triggers"]}:

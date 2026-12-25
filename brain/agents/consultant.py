@@ -10,9 +10,9 @@ from typing import Any
 
 import structlog
 
-from brain.core import bus, consent, db, guardrails, jev, lease
+from brain.core import bus, consent, db, guardrails, jev, lease, voice
 from brain.core.agent_base import RISKY_TOOLS, AgentResult, BaseAgent
-from brain.core.prompts import fill_agency_placeholders
+from brain.core.prompts import fill_agency_placeholders, render
 from brain.integrations import htc_os
 from brain.settings import escalation_config
 from brain.tools import call_tool, catalog, crm, handoff, knowledge, names, payments, quotes
@@ -211,6 +211,24 @@ def ficha_viagem(lead: dict[str, Any], historico: list[dict[str, Any]], intent: 
     return "\n".join(linhas)
 
 
+BUILDER_MAX_CHARS = 6144     # estado da montagem do "Crie seu roteiro" no contexto (a rota já corta em 6 KB)
+
+
+def modo_builder(event: dict[str, Any]) -> bool:
+    """Mensagem da página "Crie seu roteiro" do HTC OS (brain/integrations/roteiro_api.py): só webchat com mode=builder."""
+    return event.get("channel") == "webchat" and event.get("mode") == "builder"
+
+
+def bloco_builder(event: dict[str, Any], language: str | None) -> str:
+    """Bloco [modo crie seu roteiro]: as regras do modo (prompts/consultant_builder.md) e o resumo do que o cliente já montou
+    (dado do cliente: entra delimitado e neutralizado). Toma o lugar da ficha da viagem (sem qualificação nem prazo)."""
+    regras = render("consultant_builder", idioma=(language or "pt").split("-")[0].lower()).strip()
+    estado = event.get("builder")
+    resumo = (json.dumps(estado, ensure_ascii=False, separators=(",", ":"), default=str)[:BUILDER_MAX_CHARS]
+              if isinstance(estado, dict) and estado else "(o cliente ainda não montou nada)")
+    return f"[modo crie seu roteiro]\n{regras}\n[roteiro montado pelo cliente até agora]\n{guardrails.untrusted('pedido_cliente', resumo, BUILDER_MAX_CHARS + 200)}"
+
+
 # humano acionado e ainda ausente: a Huda segue atendendo, mas a frase ao cliente é natural e não promete o que não foi pedido
 HANDOFF_PENDING_NOTE = (" humano_acionado_mas_ausente=True (a equipe ainda não respondeu: continue atendendo com o que sabe; não prometa de "
                         "novo que vai confirmar; se for falar do acompanhamento, diga só que a equipe em Dubai acompanha o pedido, sem "
@@ -301,7 +319,15 @@ class ConsultantAgent(BaseAgent):
             notes.append(f"Resposta da equipe: {brief[:4000]}\nVocê tinha ficado de confirmar isso com a equipe. Escreva agora ao cliente, no seu tom e no "
                          "idioma dele, a resposta com essa informação (sem copiar o texto da equipe ao pé da letra se ele não estiver no idioma ou no tom "
                          "da conversa) e um próximo passo concreto. Não diga que a mensagem veio de um painel nem cite processos internos.")
-        ficha = ficha_viagem(lead, history, triage.get("intent"), "" if brief else event.get("text", ""))   # fora dos blocos do cliente; valores neutralizados
+        builder = modo_builder(event)
+        if builder:   # "Crie seu roteiro": regras do modo + resumo da montagem no lugar da ficha (sem qualificação nem prazo)
+            ficha = bloco_builder(event, triage.get("language") or event.get("language") or lead.get("language"))
+        else:
+            ficha = ficha_viagem(lead, history, triage.get("intent"), "" if brief else event.get("text", ""))   # fora dos blocos do cliente; valores neutralizados
+        # nota de voz no WhatsApp (brain/core/voice.py): decide antes de responder para o texto já sair "falável"
+        voz = await voice.decidir_voz(event, triage, lead)
+        if voz:
+            notes.append(voice.NOTA_AUDIO)
         user_prompt = (
             f"[contexto] lead_id={lead['id']} conversation_id={conv['id']} canal={event['channel']} mercado={market_code} "
             f"idioma_detectado={triage.get('language')} intent={triage.get('intent')} urgencia={triage.get('urgency')} primeira_mensagem={first_time} "
@@ -340,21 +366,29 @@ class ConsultantAgent(BaseAgent):
         if blocked:  # saída validada antes de ir ao cliente: nada de contexto interno, marcadores ou nomes de ferramenta
             log.warning("reply_blocked", reason=blocked, lead=str(lead["id"])[:8], chars=len(reply))
             reply = guardrails.holding_reply(triage.get("language") or lead.get("language"))
+        if builder:   # filtro final do "Crie seu roteiro": nenhum valor monetário e no máximo 4 [[item:CODE]]
+            reply = guardrails.limitar_itens(guardrails.sem_valores(
+                reply, triage.get("language") or event.get("language") or lead.get("language")))
 
         if result.session_id and result.session_id != conv.get("agent_session_id"):
             await db.execute("UPDATE conversations SET agent_session_id = $2 WHERE id = $1", str(conv["id"]), result.session_id)
         if conv.get("first_response_ms") is None:
             await db.execute("UPDATE conversations SET first_response_ms = $2 WHERE id = $1", str(conv["id"]),
                              int((time.perf_counter() - t0) * 1000))
-        await self._send(event, lead, conv, reply, result)
+        await self._send(event, lead, conv, reply, result,
+                         voice_lang=(triage.get("language") or lead.get("language") or "pt") if voz else None)
         await self._score_lead(str(lead["id"]), str(conv["id"]))
 
-    async def _send(self, event: dict[str, Any], lead: dict[str, Any], conv: dict[str, Any], reply: str, result: AgentResult) -> None:
+    async def _send(self, event: dict[str, Any], lead: dict[str, Any], conv: dict[str, Any], reply: str, result: AgentResult,
+                    voice_lang: str | None = None) -> None:
+        """voice_lang = a resposta vai em nota de voz nesse idioma (só WhatsApp; channels._whatsapp_voz)."""
         await db.log_message(str(conv["id"]), "out", "ai:consultant", reply, tokens_in=result.tokens_in,
                              tokens_out=result.tokens_out, cost_usd=result.cost_usd)
-        await bus.publish(bus.OUTBOUND, {"channel": event["channel"], "channel_user_id": event["channel_user_id"],
-                                         "text": reply, "lead_id": str(lead["id"]), "conversation_id": str(conv["id"]),
-                                         "reply_to": event.get("message_id")})
+        out = {"channel": event["channel"], "channel_user_id": event["channel_user_id"], "text": reply,
+               "lead_id": str(lead["id"]), "conversation_id": str(conv["id"]), "reply_to": event.get("message_id")}
+        if voice_lang and event["channel"] == "whatsapp":
+            out.update(voice=True, language=voice_lang)
+        await bus.publish(bus.OUTBOUND, out)
         htc_os.ao_trocar(str(lead["id"]), str(conv["id"]), event.get("text", ""), reply)   # painel HTC OS (segundo plano)
 
     async def _on_failure(self, event: dict[str, Any], lead: dict[str, Any], conv: dict[str, Any], result: AgentResult, retry: int) -> None:

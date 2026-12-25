@@ -272,6 +272,7 @@ _PEDE_TEXTO = [
     r"\bin writing\b", r"\bprefer (text|texts|writing|reading|messages)\b", r"\b(by|in|via) text\b", r"\btext only\b",
     r"\b(can'?t|cannot|can not|unable to) (listen|hear|play)\b", r"\bno (more )?(audios?|voice)(?!\s?-?guide)( notes?| messages?)?\b",
     r"\bstop (sending )?(audio|voice)", r"\bjust text\b", r"\b(text|type) it( instead| please)?\b",
+    r"\b(text|texts|writing),? (please|pls|instead)\b",
     # es
     r"\bprefiero (texto|escrito|leer|que escribas)\b", r"\bno puedo (escuchar|oir)\b", r"\bsin audios?\b",
     r"\b(escribeme|escribime)\b",
