@@ -11,7 +11,8 @@ Evento inbound padrão (publicado em bus.INBOUND):
 }
 
 Evento outbound: "purpose": "marketing" para follow-up, campanha e template promocional (exige "lead_id");
-"voice": true (+ "language") = resposta da Huda em nota de voz no WhatsApp (_whatsapp_voz; brain/core/voice.py).
+"voice": true (+ "language", "voice_client_msg", "voice_client_name" opcionais) = resposta da Huda em nota de voz no
+WhatsApp (_whatsapp_voz; brain/core/voice.py).
 "session_reply" para resposta de atendimento (livre só dentro da janela aberta pelo cliente); "transactional" ou sem "purpose"
 = transacional (config/consent.yaml: unclassified_purpose). O gate é consent.motivo_bloqueio(event) (RG-CONSENT-001).
 """
@@ -38,7 +39,8 @@ async def whatsapp_send(event: dict[str, Any]) -> str | None:
 
 async def _whatsapp_voz(event: dict[str, Any]) -> str | None:
     """Envio final do canal "whatsapp". Sem "voice" (ou template/documento): texto como sempre (whatsapp_send).
-    Com "voice": texto_falado → sintetizar → nota de voz pelo mesmo canal do cliente (mesmo critério do whatsapp_send:
+    Com "voice": audio_da_resposta (roteiro de fala com "voice_client_msg"/"voice_client_name", ou texto_falado) →
+    sintetizar → nota de voz pelo mesmo canal do cliente (mesmo critério do whatsapp_send:
     telefone/Evolution se route_phone, que respeita a marca wa_phone:via:<número>; senão Cloud API). precisa_texto decide
     se o texto escrito vai junto (depois do áudio). Falha no TTS ou no envio do áudio: vai só o texto (a resposta nunca se
     perde). Áudio enviado e o texto falhou: a fila retenta só o texto (o evento sai daqui com voice=False)."""
@@ -47,7 +49,8 @@ async def _whatsapp_voz(event: dict[str, Any]) -> str | None:
     text = str(event.get("text") or "")
     to = event.get("channel_user_id") or event.get("to")
     try:
-        audio = await voice.audio_da_resposta(text, event.get("language"))
+        audio = await voice.audio_da_resposta(text, event.get("language"), cliente_msg=event.get("voice_client_msg"),
+                                              nome=event.get("voice_client_name"))
     except Exception as exc:  # noqa: BLE001
         log.warning("voice_tts_failed", error=type(exc).__name__)
         audio = None

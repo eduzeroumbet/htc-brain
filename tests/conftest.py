@@ -36,3 +36,16 @@ def voz_sem_redis(monkeypatch: pytest.MonkeyPatch) -> dict[str, str]:
 
     monkeypatch.setattr(voice, "_redis", fake)
     return store
+
+
+@pytest.fixture(autouse=True)
+def voz_sem_rede(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Nota de voz sem rede: o roteiro de fala (LLM) não roda (vale o texto_falado) e a ElevenLabs fica sem chave (vai à
+    OpenAI, que os testes simulam). Os testes do roteiro e da ElevenLabs (test_huda_voz_eleven.py) religam cada um."""
+    from brain.core import voice
+
+    async def sem_roteiro(*args: object, **kwargs: object) -> None:
+        return None
+
+    monkeypatch.setattr(voice, "roteiro_de_fala", sem_roteiro)
+    monkeypatch.delenv("ELEVENLABS_API_KEY", raising=False)

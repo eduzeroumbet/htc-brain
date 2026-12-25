@@ -94,9 +94,17 @@ class Settings(BaseSettings):
     evolution_instance: str = Field("huda", alias="EVOLUTION_INSTANCE")
     evolution_webhook_token: str = Field("", alias="EVOLUTION_WEBHOOK_TOKEN")           # vazio = /webhooks/evolution recusa tudo
     huda_phone_number: str = Field("", alias="HUDA_PHONE_NUMBER")                       # número público da Huda no telefone (só exibição)
-    # resposta da Huda em nota de voz no WhatsApp (brain/core/voice.py): OpenAI TTS com a OPENAI_API_KEY da transcrição
+    # resposta da Huda em nota de voz no WhatsApp (brain/core/voice.py): roteiro de fala (LLM) → ElevenLabs
+    # (ELEVENLABS_API_KEY, lida do ambiente) → reserva OpenAI TTS (OPENAI_API_KEY da transcrição) → texto
     huda_voice_replies: bool = Field(True, alias="HUDA_VOICE_REPLIES")                  # false = só texto
-    huda_tts_voice: str = Field("coral", alias="HUDA_TTS_VOICE")                        # voz feminina da OpenAI
+    huda_voice_script_model: str = Field("claude-sonnet-5", alias="HUDA_VOICE_SCRIPT_MODEL")   # roteiro de fala
+    huda_tts_engine: str = Field("elevenlabs", alias="HUDA_TTS_ENGINE")                 # "elevenlabs" ou "openai"
+    huda_eleven_model: str = Field("eleven_v4_turbo", alias="HUDA_ELEVEN_MODEL")
+    huda_eleven_model_reserves: str = Field("eleven_v4,eleven_v3", alias="HUDA_ELEVEN_MODEL_RESERVES")   # vírgula
+    # voz ElevenLabs por idioma (JSON; ids de voz não são segredo); idioma sem entrada usa "default"
+    huda_eleven_voices: str = Field('{"pt": "QDLlvMCaKBggjjEgVcBl", "ar": "kZB4mRjxSUWvGuVR8QD6", '
+                                    '"default": "4UTEoXRrUN9duJLPcF2U"}', alias="HUDA_ELEVEN_VOICES")
+    huda_tts_voice: str = Field("coral", alias="HUDA_TTS_VOICE")                        # voz feminina da OpenAI (reserva)
     huda_tts_model: str = Field("gpt-4o-mini-tts", alias="HUDA_TTS_MODEL")
     # HTC OS (painel da High Class, brain/integrations/htc_os.py): vazio = integração desligada, sem erro
     htc_os_url: str = Field("", alias="HTC_OS_URL")                     # ex.: https://higclass.llc (sem barra no fim)

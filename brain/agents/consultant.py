@@ -381,13 +381,20 @@ class ConsultantAgent(BaseAgent):
 
     async def _send(self, event: dict[str, Any], lead: dict[str, Any], conv: dict[str, Any], reply: str, result: AgentResult,
                     voice_lang: str | None = None) -> None:
-        """voice_lang = a resposta vai em nota de voz nesse idioma (só WhatsApp; channels._whatsapp_voz)."""
+        """voice_lang = a resposta vai em nota de voz nesse idioma (só WhatsApp; channels._whatsapp_voz). Com voz, o evento
+        leva também a mensagem do cliente que originou a resposta e o primeiro nome do lead (roteiro de fala, voice.py)."""
         await db.log_message(str(conv["id"]), "out", "ai:consultant", reply, tokens_in=result.tokens_in,
                              tokens_out=result.tokens_out, cost_usd=result.cost_usd)
         out = {"channel": event["channel"], "channel_user_id": event["channel_user_id"], "text": reply,
                "lead_id": str(lead["id"]), "conversation_id": str(conv["id"]), "reply_to": event.get("message_id")}
         if voice_lang and event["channel"] == "whatsapp":
             out.update(voice=True, language=voice_lang)
+            cliente_msg = str(event.get("text") or "").strip()[:voice.SCRIPT_MAX_CLIENT_CHARS]
+            if cliente_msg:
+                out["voice_client_msg"] = cliente_msg
+            nome = next(iter(str(lead.get("display_name") or "").split()), "")
+            if any(ch.isalpha() for ch in nome):
+                out["voice_client_name"] = nome
         await bus.publish(bus.OUTBOUND, out)
         htc_os.ao_trocar(str(lead["id"]), str(conv["id"]), event.get("text", ""), reply)   # painel HTC OS (segundo plano)
 
