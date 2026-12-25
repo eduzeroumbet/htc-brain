@@ -643,7 +643,10 @@ async def roteiro_de_fala(text: str, language: str | None, cliente_msg: str | No
             "model": model, "max_tokens": SCRIPT_MAX_TOKENS, "system": render(SCRIPT_PROMPT),
             "messages": [{"role": "user", "content": mensagem_roteiro(text, language, cliente_msg, nome, texto_vai_junto)}],
         }
-        if not model.startswith(SEM_TEMPERATURE):
+        if model.startswith(SEM_TEMPERATURE):
+            # Sonnet 5 / Opus 5 pensam por padrão e o pensamento come os 600 tokens (roteiro vazio): desligado aqui
+            kwargs["thinking"] = {"type": "disabled"}
+        else:
             kwargs["temperature"] = SCRIPT_TEMPERATURE
         resp = await asyncio.wait_for(_anthropic().messages.create(**kwargs), timeout=SCRIPT_TIMEOUT_S)
     except Exception as exc:  # noqa: BLE001 — inclui timeout: vale o texto_falado

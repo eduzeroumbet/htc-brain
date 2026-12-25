@@ -164,6 +164,7 @@ async def test_mensagem_ao_modelo_formato_exato_e_sem_temperature(settings: Sett
         f"[áudio do cliente, transcrito] quanto é o dhow?\n[sua mensagem escrita]\n{texto}")
     assert call["model"] == "claude-sonnet-5" and call["max_tokens"] == 600
     assert "temperature" not in call                              # claude-sonnet-5 recusa temperature
+    assert call["thinking"] == {"type": "disabled"}               # senão o pensamento come os tokens e o roteiro sai vazio
     assert "Huda" in call["system"] and "[texto_vai_junto]" in call["system"]
     (run,) = runs
     assert run["agent"] == "consultant" and run["trigger"] == "voice_script" and run["status"] == "ok"
@@ -177,6 +178,7 @@ async def test_sem_nome_nem_mensagem_e_temperature_em_outro_modelo(settings: Set
     await voice.roteiro_de_fala("Março é ótimo.", "es", texto_vai_junto=False)
     (call,) = llm.calls
     assert call["temperature"] == 0.5
+    assert "thinking" not in call
     assert call["messages"][0]["content"].startswith(
         "[idioma] espanhol\n[nome do cliente] não sei\n[texto_vai_junto] não\n[última mensagem do cliente]\n(não disponível)\n")
 
