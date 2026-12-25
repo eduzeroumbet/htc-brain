@@ -220,13 +220,15 @@ async def test_invalido_volta_none_sem_consulta(consultas: list, valor: Any) -> 
 
 async def test_prefixo_usa_a_query(consultas: list) -> None:
     u = uuid.uuid4()
-    consultas.linhas.append({"id": u})    assert await db.resolver_uuid("leads", "6F36B386") == str(u)
+    consultas.linhas.append({"id": u})
+    assert await db.resolver_uuid("leads", "6F36B386") == str(u)
     sql, args = consultas[0]
     assert "FROM leads" in sql and "LIKE $1" in sql and args == ("6f36b386%",)
 
 
 async def test_prefixo_ambiguo_volta_none(consultas: list) -> None:
-    consultas.linhas.extend([{"id": uuid.uuid4()}, {"id": uuid.uuid4()}])    assert await db.resolver_uuid("leads", "6f36b386") is None
+    consultas.linhas.extend([{"id": uuid.uuid4()}, {"id": uuid.uuid4()}])
+    assert await db.resolver_uuid("leads", "6f36b386") is None
     assert len(consultas) == 1
 
 
@@ -316,7 +318,7 @@ async def test_queda_curta_nao_alerta(wa: SimpleNamespace) -> None:
     await wa.evento("open")
     assert await wa.mod.verificar_conexao(agora=t0 + 1000) is False
     assert wa.enviados == []
-    assert [e["severity"] for e in wa.bus.published if e.get("severity") == "low"] == []   # sem "reconectou"
+    assert [e for s, e in wa.bus.published if s == "alerts" and e.get("severity") == "low"] == []   # sem "reconectou"
 
 
 async def test_queda_longa_alerta_uma_vez_e_avisa_a_volta_uma_vez(wa: SimpleNamespace) -> None:
