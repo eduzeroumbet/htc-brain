@@ -16,6 +16,7 @@ Uso:
 """
 from __future__ import annotations
 
+import contextvars
 import json
 import time
 from dataclasses import dataclass, field
@@ -64,6 +65,8 @@ except Exception:  # pragma: no cover
 # Agentes que respondem cliente em tempo real: config/agents.yaml não aumenta o timeout deles.
 ATENDIMENTO = frozenset({"consultant", "escalation_router"})
 
+
+_TURNS_OVERRIDE: contextvars.ContextVar[int | None] = contextvars.ContextVar("agent_turns_override", default=None)
 
 class BudgetExceeded(RuntimeError):
     pass
@@ -230,7 +233,13 @@ class BaseAgent:
         prompt_ctx: dict[str, Any] | None = None,
         delegated_by: str | None = None,
         deny_tools: Iterable[str] = (),
+        max_turns: int | None = None,
+        timeout_s: int | None = None,
     ) -> AgentResult:
+        """max_turns/timeout_s: limite só desta execução (ex.: balcão de propostas da consultora, que roda no cron e precisa
+        de mais etapas que a conversa ao vivo). O agente é compartilhado entre workers: o limite vai por contextvar, nunca na instância."""
+        _TURNS_OVERRIDE.set(max_turns)
+        limite_s = timeout_s or self.timeout_s
         started = time.perf_counter()
         trace = None
         paused = await self._is_paused()
@@ -253,20 +262,20 @@ class BaseAgent:
             import asyncio as _asyncio
             if SDK_AVAILABLE:
                 try:
-                    result = await _asyncio.wait_for(self._run_sdk(prompt, system, model, resume_session, deny_tools), timeout=self.timeout_s)
+                    result = await _asyncio.wait_for(self._run_sdk(prompt, system, model, resume_session, deny_tools), timeout=limite_s)
                 except Exception as exc:  # noqa: BLE001
                     if resume_session and "No conversation found" in str(exc):
                         # sessão do SDK perdida (container recriado): recomeça sem contexto de sessão; o histórico vem do banco
                         log.warning("session_lost_retry", agent=self.name, session=resume_session)
-                        result = await _asyncio.wait_for(self._run_sdk(prompt, system, model, None, deny_tools), timeout=self.timeout_s)
+                        result = await _asyncio.wait_for(self._run_sdk(prompt, system, model, None, deny_tools), timeout=limite_s)
                         result.session_lost = True
                     else:
                         raise
             else:
-                result = await _asyncio.wait_for(self._run_text_only(prompt, system, model), timeout=self.timeout_s)
+                result = await _asyncio.wait_for(self._run_text_only(prompt, system, model), timeout=limite_s)
         except _asyncio.TimeoutError:
-            log.error("agent_timeout", agent=self.name, timeout_s=self.timeout_s)
-            result = AgentResult(text="", status="timeout", error=f"sem resposta em {self.timeout_s}s")
+            log.error("agent_timeout", agent=self.name, timeout_s=limite_s)
+            result = AgentResult(text="", status="timeout", error=f"sem resposta em {limite_s}s")
         except Exception as exc:  # noqa: BLE001
             log.exception("agent_failed", agent=self.name)
             result = AgentResult(text="", status="error", error=str(exc))
@@ -298,7 +307,7 @@ class BaseAgent:
         options = ClaudeAgentOptions(
             system_prompt=system,
             model=model,
-            max_turns=self.max_turns,
+            max_turns=_TURNS_OVERRIDE.get() or self.max_turns,
             allowed_tools=list(self.allowed),
             mcp_servers=servers,  # type: ignore[arg-type]
             permission_mode=self.permission_mode,  # type: ignore[arg-type]

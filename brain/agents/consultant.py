@@ -218,6 +218,11 @@ HANDOFF_PENDING_NOTE = (" humano_acionado_mas_ausente=True (a equipe ainda não 
 RETRY_DELAYS_S = (120, 600)   # falha do agente: nova tentativa da mesma mensagem em 2 min (retry=1) e 10 min (retry=2)
 
 
+# balcão de propostas (cron, o cliente não está esperando na tela): montar pelo catálogo passou de 10 etapas no teste de 25/12/2026
+DESK_MAX_TURNS = 24
+DESK_TIMEOUT_S = 480
+
+
 class ConsultantAgent(BaseAgent):
     name = "consultant"
     department = "customer_care"
@@ -427,7 +432,8 @@ class ConsultantAgent(BaseAgent):
 
             keeper = _asyncio.create_task(_keep_alive())
             try:
-                result = await self.run(self._desk_prompt(r), market_code=r.get("market_code") or "BR", trigger="cron")
+                result = await self.run(self._desk_prompt(r), market_code=r.get("market_code") or "BR", trigger="cron",
+                                       max_turns=DESK_MAX_TURNS, timeout_s=DESK_TIMEOUT_S)
             except BaseException:
                 await lease.release(db, ls)       # falha do worker: devolve já, sem esperar o TTL
                 raise

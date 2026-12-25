@@ -467,3 +467,13 @@ def test_instrucao_interna_colada_na_resposta_sai_so_a_linha() -> None:
     assert strip_internal_notes(txt) == "Hi Sarah, welcome to High Class!"
     normal = "Now that you told me the dates, I can reply with options.\nAgora vou montar o roteiro do cliente."
     assert strip_internal_notes(normal) == normal
+
+
+def test_balcao_de_propostas_tem_mais_etapas_que_a_conversa() -> None:
+    import inspect
+    from brain.agents import consultant as c
+    from brain.core import agent_base
+    assert c.DESK_MAX_TURNS > c.ConsultantAgent.max_turns if hasattr(c, "ConsultantAgent") else c.DESK_MAX_TURNS > 10
+    src = inspect.getsource(c)
+    assert "max_turns=DESK_MAX_TURNS" in src and "timeout_s=DESK_TIMEOUT_S" in src
+    assert agent_base._TURNS_OVERRIDE.get() is None
