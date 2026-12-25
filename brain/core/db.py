@@ -134,6 +134,31 @@ async def purge_expired_pii() -> int:
     return n
 
 
+_TABELAS_UUID = frozenset({"leads", "partner_agencies", "bookings", "quotes", "issues", "decisions", "conversations"})
+
+
+async def resolver_uuid(tabela: str, valor: Any) -> str | None:
+    """UUID completo a partir do que veio de um modelo ou payload. Alertas e resumos mostram o id curto ("lead 6f36b386");
+    passado direto como $1 o Postgres recusava (DataError: invalid input for query argument $1 ... invalid UUID).
+    UUID válido → normalizado, sem consulta. Prefixo hexadecimal (≥ 6) → o único id da tabela que começa com ele.
+    Vazio, inválido, sem par ou ambíguo → None (quem chama descarta com log, sem levar a query ao banco)."""
+    import re
+    import uuid
+    if tabela not in _TABELAS_UUID:
+        raise ValueError(f"tabela sem id uuid: {tabela}")
+    s = str(valor or "").strip().lower()
+    if not s:
+        return None
+    try:
+        return str(uuid.UUID(s))
+    except (ValueError, AttributeError, TypeError):
+        pass
+    if not re.fullmatch(r"[0-9a-f]{6,}(?:-[0-9a-f-]*)?", s) or len(s) >= 36:
+        return None
+    rows = await fetch(f"SELECT id FROM {tabela} WHERE id::text LIKE $1 LIMIT 2", s + "%")
+    return str(rows[0]["id"]) if len(rows) == 1 else None
+
+
 async def lead_destino(lead_id: Any) -> dict[str, Any] | None:
     """Canal e destinatário do lead conforme o banco. Para mensagens cujo lead_id veio do texto de um modelo: o destino
     nunca sai do JSON gerado (lead de A com número de B mandava dados de A para B). None se o id não é de um lead."""

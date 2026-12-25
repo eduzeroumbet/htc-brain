@@ -83,9 +83,14 @@ async def delegate_task(args: dict[str, Any]) -> dict[str, Any]:
         return err(f"tarefa '{task}' não existe em {agent}; opções: {', '.join(DELEGABLE.get(agent, {}))}")
     tier = await jev.route_model(f"{agent}.{task}: {args.get('note', '')}")
     payload = {"agent": agent, "task": task, "market_code": args.get("market_code"), "note": args.get("note", ""), "delegated_by": "ceo", "tier_hint": tier}
-    for key in ("lead_id", "partner_id", "text"):
+    for key, tabela in (("lead_id", "leads"), ("partner_id", "partner_agencies")):
         if args.get(key):
-            payload[key] = args[key]
+            full = await db.resolver_uuid(tabela, args[key])   # aceita o id curto dos alertas ("lead 6f36b386")
+            if not full:
+                return err(f"{key} '{str(args[key])[:40]}' não encontrado (ou prefixo ambíguo): use o id completo (search_everything)")
+            payload[key] = full
+    if args.get("text"):
+        payload["text"] = args["text"]
     msg_id = await bus.publish(bus.TASKS, payload)
     return ok({"queued": True, "id": msg_id, "tier_hint": tier})
 

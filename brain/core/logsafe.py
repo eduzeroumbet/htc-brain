@@ -90,16 +90,30 @@ def redact_rendered(logger: Any, method: str, rendered: Any) -> Any:
 
 
 class RedactingFilter(logging.Filter):
-    """Filtro da stdlib (uvicorn, httpx, apscheduler): redige a mensagem já formatada."""
+    """Filtro da stdlib (uvicorn, httpx, apscheduler): redige o template e cada argumento, mantendo record.args no
+    formato original. O AccessFormatter do uvicorn desempacota record.args (client, método, caminho, versão, status):
+    trocar args por None imprimia "--- Logging error --- TypeError: cannot unpack non-iterable NoneType" a cada
+    POST /webhooks/evolution (o ?token= da URL era redigido)."""
 
     def filter(self, record: logging.LogRecord) -> bool:
         try:
             msg = record.getMessage()
         except Exception:  # noqa: BLE001
             return True
-        clean = redact(msg)
-        if clean != msg:
-            record.msg, record.args = clean, None
+        if redact(msg) == msg:
+            return True
+        if isinstance(record.msg, str):
+            record.msg = redact(record.msg)
+        if isinstance(record.args, tuple):
+            record.args = tuple(redact(a) if isinstance(a, str) else a for a in record.args)
+        elif isinstance(record.args, dict):
+            record.args = {k: redact(v) if isinstance(v, str) else v for k, v in record.args.items()}
+        try:
+            still = redact(record.getMessage()) != record.getMessage()
+        except Exception:  # noqa: BLE001
+            still = True
+        if still:   # segredo montado entre pedaços: cai na mensagem pronta, com args vazio (tupla, nunca None)
+            record.msg, record.args = redact(msg), ()
         return True
 
 

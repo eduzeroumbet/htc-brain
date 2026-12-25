@@ -8,6 +8,7 @@ Cada agente declara:
   Gate de risco: ferramentas em RISKY_TOOLS passam pelo Jev (PreToolUse) antes de executar.
   allowed     — nomes de ferramentas permitidas (mcp__<server>__<tool>)
   max_turns   — limite de iterações do loop agentico
+  timeout_s   — teto de parede por execução (240 s); max_turns e timeout_s podem ser trocados por agente em config/agents.yaml
 
 Uso:
     result = await agent.run("tarefa em texto", market_code="IN", trigger="cron")
@@ -24,7 +25,7 @@ import structlog
 
 from brain.core import db, guardrails
 from brain.core.prompts import render
-from brain.settings import budgets_config, get_settings
+from brain.settings import agents_config, budgets_config, get_settings
 
 log = structlog.get_logger(__name__)
 
@@ -60,6 +61,10 @@ except Exception:  # pragma: no cover
     Langfuse = None  # type: ignore
 
 
+# Agentes que respondem cliente em tempo real: config/agents.yaml não aumenta o timeout deles.
+ATENDIMENTO = frozenset({"consultant", "escalation_router"})
+
+
 class BudgetExceeded(RuntimeError):
     pass
 
@@ -88,6 +93,7 @@ class BaseAgent:
 
     def __init__(self) -> None:
         self.settings = get_settings()
+        self._aplicar_limites()
         self._langfuse = None
         if Langfuse and self.settings.langfuse_public_key and self.settings.langfuse_secret_key:
             try:
@@ -98,6 +104,22 @@ class BaseAgent:
                 )
             except Exception as exc:  # noqa: BLE001
                 log.warning("langfuse_disabled", reason=str(exc)[:200])
+
+    def _aplicar_limites(self) -> None:
+        """timeout_s/max_turns de config/agents.yaml (agents.<nome>, senão defaults; sem nada = o da classe). Quem responde
+        cliente (ATENDIMENTO) nunca fica com timeout maior que o da classe: o cliente não espera um lote de 10 min."""
+        cfg = agents_config() or {}
+        meu = (cfg.get("agents") or {}).get(self.name) or {}
+        padrao = cfg.get("defaults") or {}
+        timeout = meu.get("timeout_s", padrao.get("timeout_s"))
+        if timeout:
+            timeout = int(timeout)
+            if self.name in ATENDIMENTO and timeout > type(self).timeout_s:
+                log.warning("agent_timeout_ignored", agent=self.name, configured=timeout, kept=type(self).timeout_s)
+                timeout = type(self).timeout_s
+            self.timeout_s = timeout
+        if meu.get("max_turns"):
+            self.max_turns = int(meu["max_turns"])
 
     async def _lf(self, fn, *args, **kwargs):
         """Chama o cliente Langfuse fora do event loop com teto de 3 s. Se falhar (serviço fora), desliga o rastreio — nunca trava o atendimento."""

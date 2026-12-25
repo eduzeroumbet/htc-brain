@@ -435,6 +435,20 @@ def montar_evento_leadgen(leadgen_id: str, dados: dict[str, Any], webhook: dict[
     return out
 
 
+def montar_alerta_sistema(event_id: str, texto: str, *, numero: str | None, trigger: str, severity: str = "high",
+                          resolvido: bool = False) -> dict[str, Any]:
+    """Alerta da própria Huda (ex.: WhatsApp do telefone fora do ar) no contrato atual do painel, que não tem evento "alert":
+    queda = "handoff" (pedido aberto com severidade, aparece no alerta da tela Atendimento); volta = "message" no mesmo
+    contato de sistema (external_id whatsapp:<número da Huda>), sem abrir pedido. event_id fixo por queda: sem repetição."""
+    lead = {"channel": "whatsapp", "channel_user_id": numero or get_settings().evolution_instance or "huda",
+            "display_name": "Huda — sistema (WhatsApp)", "phone": f"+{numero}" if numero else None, "stage": None}
+    if resolvido:
+        return montar_evento("message", lead, event_id=event_id, reply=texto, summary=texto)
+    return montar_evento("handoff", lead, event_id=event_id, summary=texto,
+                         handoff={"trigger": trigger, "severity": severity, "question": None,
+                                  "suggested_action": "Reconectar o WhatsApp da Huda: dashboard → WhatsApp no telefone (QR ou código)."})
+
+
 async def _trocar(lead_id: str, conversation_id: str | None, message: str | None, reply: str | None) -> None:
     try:
         lead = await _lead(lead_id)

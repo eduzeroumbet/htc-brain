@@ -12,7 +12,7 @@ from zoneinfo import ZoneInfo
 
 from jinja2 import Environment, FileSystemLoader, StrictUndefined
 
-from brain.settings import PROMPTS_DIR, agency_config, market
+from brain.settings import PROMPTS_DIR, agency_config, arquivos, market
 
 _env = Environment(
     loader=FileSystemLoader(str(PROMPTS_DIR)),
@@ -25,7 +25,7 @@ _env = Environment(
 
 @lru_cache
 def _shared_names() -> tuple[str, ...]:
-    return tuple(sorted(p.stem for p in (PROMPTS_DIR / "_shared").glob("*.md")))
+    return tuple(p.stem for p in arquivos(PROMPTS_DIR / "_shared", "*.md"))   # sem '._x.md' do macOS
 
 
 def render(name: str, market_code: str | None = None, **extra: Any) -> str:

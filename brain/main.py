@@ -21,7 +21,7 @@ from brain.dashboard.api import maquina_router as whatsapp_telefone_router  # no
 from brain.dashboard.api import router as dashboard_router  # noqa: E402
 from brain.integrations import htc_os  # noqa: E402
 from brain.integrations.embed_api import router as embed_router  # noqa: E402
-from brain.settings import get_settings  # noqa: E402
+from brain.settings import arquivos, get_settings  # noqa: E402
 
 log = structlog.get_logger(__name__)
 STATIC = Path(__file__).parent / "dashboard" / "static"
@@ -91,7 +91,7 @@ async def _knowledge_autoingest() -> None:
     try:
         from brain.core import bus
         from scripts.ingest_knowledge import main as ingest
-        files = sorted(Path("knowledge").rglob("*.md"))
+        files = arquivos(Path("knowledge"), "*.md", recursivo=True)   # sem '._x.md' do macOS
         h = hashlib.sha256()
         for f in files:
             h.update(f.read_bytes())

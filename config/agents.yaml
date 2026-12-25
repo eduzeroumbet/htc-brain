@@ -1,0 +1,16 @@
+# Limites de execução por agente (lidos em brain/core/agent_base.py, BaseAgent.__init__).
+#   timeout_s — teto de parede de uma execução (estourou → agent_runs status "timeout", "sem resposta em Ns")
+#   max_turns — iterações do loop agentico (estourou → "Reached maximum number of turns")
+# Agente sem entrada aqui usa defaults.timeout_s e o max_turns declarado na classe (brain/agents/<nome>.py).
+# Tarefas em lote (auditoria diária, revisão de conteúdo, pesquisa de mercado, catálogo, prospecção) precisam de mais.
+# A consultora (consultant) e o roteador respondem cliente: o código nunca deixa o timeout deles passar do padrão.
+# Tetos de gasto ficam em config/budgets.yaml (aumento passa pelo dono), não aqui.
+defaults:
+  timeout_s: 240
+
+agents:
+  auditor: { timeout_s: 600 }
+  compliance: { timeout_s: 600, max_turns: 24 }
+  market_intel: { timeout_s: 600, max_turns: 30 }
+  suppliers_pricing: { timeout_s: 600, max_turns: 28 }
+  prospector: { timeout_s: 600, max_turns: 24 }
