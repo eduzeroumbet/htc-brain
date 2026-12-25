@@ -82,6 +82,14 @@ async def partners_to_contact(args: dict[str, Any]) -> dict[str, Any]:
     return ok(rows)
 
 
+
+def smtp_pronto() -> bool:
+    """SMTP de verdade: host preenchido e não é o de exemplo do .env.example."""
+    from brain.settings import get_settings
+    h = (get_settings().smtp_host or "").strip().lower()
+    return bool(h) and not any(x in h for x in ("suaagencia", "example", "exemplo", "localhost"))
+
+
 @tool("log_outreach", "Registra um contato enviado (direction=out) e agenda o próximo passo: step 1 → D+4, 2 → D+10, 3 → D+30, 4 → dormant. Envia por e-mail quando channel='email' e há SMTP.", {"partner_id": str, "channel": str, "subject": str, "body": str, "sequence_step": int})
 async def log_outreach(args: dict[str, Any]) -> dict[str, Any]:
     step = int(args.get("sequence_step") or 1)
@@ -89,6 +97,10 @@ async def log_outreach(args: dict[str, Any]) -> dict[str, Any]:
     p = await db.fetchrow("SELECT contact_email, name FROM partner_agencies WHERE id = $1", args["partner_id"])
     if not p:
         return err("partner não encontrado")
+    if args["channel"] == "email" and not smtp_pronto():
+        # 25/12/2026: com o SMTP de exemplo (smtp.suaagencia.ae) o e-mail ia para a fila de erro e a sequência avançava como
+        # se a agência tivesse sido contatada. Sem SMTP de verdade, nada é registrado.
+        return err("SMTP não configurado: o e-mail não sairia. Nada foi registrado; não avance a sequência por e-mail.")
     await db.execute("INSERT INTO outreach (partner_id, direction, channel, subject, body, sequence_step) VALUES ($1,'out',$2,$3,$4,$5)",
                      args["partner_id"], args["channel"], args.get("subject"), args["body"], step)
     if gap:

@@ -477,3 +477,22 @@ def test_balcao_de_propostas_tem_mais_etapas_que_a_conversa() -> None:
     src = inspect.getsource(c)
     assert "max_turns=DESK_MAX_TURNS" in src and "timeout_s=DESK_TIMEOUT_S" in src
     assert agent_base._TURNS_OVERRIDE.get() is None
+
+
+
+def test_prospector_nao_registra_email_sem_smtp(monkeypatch) -> None:
+    import asyncio
+    from brain.tools import prospects
+    monkeypatch.setattr(prospects, "smtp_pronto", lambda: False)
+    chamadas = []
+
+    async def fetchrow(*a, **k):
+        return {"contact_email": "a@b.com", "name": "X"}
+
+    async def execute(*a, **k):
+        chamadas.append(a)
+    monkeypatch.setattr(prospects.db, "fetchrow", fetchrow)
+    monkeypatch.setattr(prospects.db, "execute", execute)
+    fn = getattr(prospects.log_outreach, "handler", prospects.log_outreach)
+    out = asyncio.run(fn({"partner_id": "1", "channel": "email", "body": "oi", "sequence_step": 2}))
+    assert chamadas == [] and "SMTP" in str(out)
