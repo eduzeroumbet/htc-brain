@@ -424,3 +424,39 @@ async def test_search_knowledge_so_palavras_sem_filtro(monkeypatch: pytest.Monke
     sql, args = consultas[0]
     _sql_valida(sql, args)
     assert "id <> ALL(" not in sql and args == ("%safari%", 6)
+
+
+# ---------- vazamento de instrução interna (teste com Sonnet, 25/12/2026) ----------
+from brain.core.guardrails import strip_internal_notes  # noqa: E402
+
+def test_instrucao_interna_e_rotulo_huda_saem() -> None:
+    txt = ("Good, that's logged. Now reply to the client with a warm opening tied to April, a preliminary family itinerary "
+           "sketch, and one combined question (nights + kids' ages).\n\n"
+           "Huda: Hi, I'm Huda, your consultant in Dubai at High Class Travel Experiences. April's a smart call.\n\n"
+           "How many nights are you thinking?")
+    out = strip_internal_notes(txt)
+    assert out.startswith("Hi, I'm Huda"), out
+    assert "logged" not in out and "reply to the client" not in out
+    assert out.endswith("How many nights are you thinking?")
+
+
+def test_texto_normal_fica_igual() -> None:
+    txt = "Oi! Eu sou a Huda, da High Class.\n\nDia 1: chegada. Já deixei registrado o pedido da proposta, chega em 30 minutos."
+    assert strip_internal_notes(txt) == txt
+    assert strip_internal_notes("Pronto, registrado. Agora vou responder ao cliente.\n\nOi, tudo bem?") == "Oi, tudo bem?"
+
+
+def test_confirmacao_ao_cliente_nao_some() -> None:
+    for txt in ("Pronto, registrado! Sua proposta chega em 30 minutos.", "Salvo engano, maio é ótimo para Dubai.",
+                "Registrado: 2 adultos e 2 crianças em abril."):
+        assert strip_internal_notes(txt) == txt
+
+
+def test_upsert_knowledge_converte_data_texto():
+    import datetime as dt
+    from brain.tools.knowledge import _as_date
+    assert _as_date("2026-12-20") == dt.date(2026, 12, 20)
+    assert _as_date("2026-12-20T10:00:00Z") == dt.date(2026, 12, 20)
+    assert _as_date("2026-12") == dt.date(2026, 12, 1)
+    assert _as_date("20/12/2026") == dt.date(2026, 12, 20)
+    assert _as_date("") is None and _as_date(None) is None and _as_date("ontem") is None

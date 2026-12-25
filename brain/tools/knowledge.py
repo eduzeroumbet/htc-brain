@@ -112,6 +112,23 @@ async def search_knowledge(args: dict[str, Any]) -> dict[str, Any]:
     return ok(rows)
 
 
+def _as_date(v: Any):
+    """asyncpg exige datetime.date em $n::date; o modelo manda texto ("2026-12-20", "2026-12", "2026-12-20T10:00Z").
+    Data ilegível vira None em vez de derrubar a gravação inteira."""
+    import datetime as _dt
+    if v is None or isinstance(v, _dt.date):
+        return v
+    t = str(v).strip()
+    if not t:
+        return None
+    for fmt, n in (("%Y-%m-%d", 10), ("%Y-%m", 7), ("%Y", 4), ("%d/%m/%Y", 10)):
+        try:
+            return _dt.datetime.strptime(t[:n], fmt).date()
+        except ValueError:
+            continue
+    return None
+
+
 @tool("upsert_knowledge", "Grava ou atualiza um trecho de conhecimento (usado pelo Market Intel). topic estável (ex.: safety_2026), market_code opcional, source_url obrigatório para fatos externos.", {"topic": str, "content": str, "market_code": str, "source_url": str, "source_date": str, "language": str, "valid_days": int})
 async def upsert_knowledge(args: dict[str, Any]) -> dict[str, Any]:
     if len(args.get("content", "")) < 40:
@@ -126,7 +143,7 @@ async def upsert_knowledge(args: dict[str, Any]) -> dict[str, Any]:
     await db.execute(
         """INSERT INTO knowledge_chunks (market_code, topic, source_url, source_date, language, content, embedding, embedding_model, valid_until)
            VALUES ($1,$2,$3,$4::date,$5,$6,$7::vector,$8, CASE WHEN $9::int IS NULL THEN NULL ELSE current_date + $9::int END)""",
-        args.get("market_code"), args["topic"], args.get("source_url"), args.get("source_date"), args.get("language"),
+        args.get("market_code"), args["topic"], args.get("source_url"), _as_date(args.get("source_date")), args.get("language"),
         args["content"], vec, model, args.get("valid_days"),
     )
     return ok({"stored": True})

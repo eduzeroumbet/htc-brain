@@ -112,7 +112,15 @@ _REPORT_PARA_RX = re.compile(
     r"|(response|reply|message) sent\b|(lead|lead profile) updated\b|updated lead\b"
     r"|resposta enviada\b|lead atualizado\b|ficha atualizada\b|respuesta enviada\b|lead actualizado\b"
     r"|waiting for (the )?client\b|aguardando (o )?cliente\b|esperando (al|a la|el) cliente\b"
-    r"|(next|próximo passo|siguiente paso)[*_\s]*:)", re.I)
+    r"|(next|próximo passo|siguiente paso)[*_\s]*:"
+    # instrução do modelo para si mesmo (vazou no teste de 25/12/2026, Sonnet): "Good, that's logged. Now reply to the client
+    # with a warm opening..." / "Pronto, registrado. Agora responder ao cliente..."
+    r"|(((good|ok|okay|done|great|alright|right|pronto|feito|ótimo|listo|hecho)[,.!\s]+)?"
+    r"((that'?s|it'?s|this is|está|tá|ficou|quedó)\s+)?(logged|saved|recorded|registered|registrad[oa]|salv[oa]|guardad[oa])[.!]\s*)?"
+    r"(now|agora|ahora)[,\s]+(i'?ll |i will |vou |voy a |let'?s )?(reply|respond|write|answer|responder|escrever|contestar|escribir)\s+"
+    r"(to |back to |ao |à |a la |al |para [oa] )?(the |this |o |a |el |la )?(client|customer|lead|cliente)\b)", re.I)
+# rótulo de fala no início ("Huda: Hi, I'm Huda..."): sai só o rótulo
+_SPEAKER_LABEL_RX = re.compile(r"^[\s*_>]*(huda|هدى|худа|consultant|consultora|assistant|assistente)[\s*_]*:[\s*_]*", re.I)
 # "ficha" é termo interno (bloco [ficha da viagem], "ficha framework"); a Huda nunca usa a palavra com o cliente
 _FICHA_RX = re.compile(r"(?<!\w)ficha(?!\w)", re.I)
 # assinatura de commit/modelo (vazou: "Co-Authored-By: Claude Haiku 4.5 <noreply@anthropic.com>"): a linha sai, em qualquer
@@ -135,7 +143,7 @@ def strip_internal_notes(text: str) -> str:
     primeira, sep, resto = out.partition("\n")
     if sep and _is_narration(primeira):
         out = resto.strip()
-    return out
+    return _SPEAKER_LABEL_RX.sub("", out, count=1).strip()
 
 
 def tool_search_ok(tool_name: str) -> bool:
