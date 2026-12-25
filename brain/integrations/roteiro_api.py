@@ -30,7 +30,7 @@ router = APIRouter()
 
 SESSION_RX = re.compile(r"^roteiro-[A-Za-z0-9-]{8,64}$")   # o mesmo SESSION_RE do HTC OS
 BUILDER_MAX_BYTES = 6144
-MAX_BODY_BYTES = 16384
+MAX_BODY_BYTES = 32768
 LANGS = ("pt", "en", "es", "ar")
 LANG_MARKET = {"pt": "BR", "ar": "SA"}                      # en/es: INTL (escalation_router faz o resto)
 INTL = "INTL"
