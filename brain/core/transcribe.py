@@ -2,10 +2,15 @@
 
 Provedor: OpenAI Whisper (OPENAI_API_KEY) ou Groq Whisper (GROQ_API_KEY, mais rápido/barato) — o primeiro disponível.
 Sem chave: devolve None e a Huda pede, com jeito, para escrever.
+
+Dica de idioma: a cada resposta no WhatsApp a Huda grava o idioma do contato em Redis (LANG_KEY, 30 dias,
+brain/core/voice.py); os dois canais (Cloud API e Evolution) leem com language_hint() e mandam no campo "language".
+Primeiro contato ou Redis fora: sem dica (o Whisper detecta sozinho).
 """
 from __future__ import annotations
 
 import os
+import re
 from typing import Any
 
 import httpx
@@ -15,6 +20,27 @@ from brain.settings import get_settings
 
 log = structlog.get_logger(__name__)
 GRAPH = "https://graph.facebook.com/v21.0"
+LANG_KEY = "huda:lang:{digits}"            # Redis: idioma ISO 639-1 do contato do WhatsApp (dica para a transcrição)
+LANG_TTL_S = 30 * 24 * 3600
+
+
+def lang_key(number: Any) -> str:
+    return LANG_KEY.format(digits=re.sub(r"\D", "", str(number or "").split("@", 1)[0]))
+
+
+def _iso2(language: str | None) -> str | None:
+    """"pt-BR" → "pt"; só código de 2 letras (o que o Whisper aceita)."""
+    code = (language or "").strip().split("-")[0].split("_")[0].lower()
+    return code if len(code) == 2 and code.isalpha() else None
+
+
+async def language_hint(redis: Any, number: Any) -> str | None:
+    """Idioma gravado do contato (ver LANG_KEY) ou None. Redis fora não derruba o inbound."""
+    try:
+        return _iso2(await redis.get(lang_key(number)))
+    except Exception as exc:  # noqa: BLE001
+        log.debug("transcribe_lang_hint_failed", error=type(exc).__name__)
+        return None
 
 
 async def download_whatsapp_media(media_id: str) -> tuple[bytes, str] | None:
@@ -41,8 +67,8 @@ async def transcribe(audio: bytes, mime: str, language_hint: str | None = None) 
         return None
     ext = {"audio/ogg": "ogg", "audio/mpeg": "mp3", "audio/mp4": "m4a", "audio/aac": "aac", "audio/amr": "amr", "audio/wav": "wav"}.get(mime.split(";")[0], "ogg")
     data: dict[str, Any] = {"model": model, "response_format": "json"}
-    if language_hint and len(language_hint) == 2:
-        data["language"] = language_hint
+    if _iso2(language_hint):   # "pt-BR" também vale (antes só passava com exatamente 2 letras)
+        data["language"] = _iso2(language_hint)
     async with httpx.AsyncClient(timeout=90) as c:
         r = await c.post(f"{base}/audio/transcriptions", headers={"Authorization": f"Bearer {key}"}, data=data, files={"file": (f"audio.{ext}", audio, mime.split(";")[0])})
         if r.status_code >= 400:

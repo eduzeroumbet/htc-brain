@@ -239,8 +239,8 @@ async def _download_audio(message_id: str | None) -> tuple[bytes, str] | None:
         return None
 
 
-async def _audio_text(data: dict[str, Any], message: dict[str, Any], message_id: str | None) -> str:
-    from brain.core.transcribe import audio_bytes_to_text
+async def _audio_text(data: dict[str, Any], message: dict[str, Any], message_id: str | None, number: str | None = None) -> str:
+    from brain.core import transcribe
     audio = message.get("audioMessage") or {}
     got: tuple[bytes, str] | None = None
     b64 = _media_base64(data, message)
@@ -249,7 +249,13 @@ async def _audio_text(data: dict[str, Any], message: dict[str, Any], message_id:
         got = (raw, str(audio.get("mimetype") or "audio/ogg")) if raw else None
     if not got:
         got = await _download_audio(message_id)
-    transcript = await audio_bytes_to_text(got[0], got[1]) if got else None
+    hint = None
+    if got and number:
+        try:
+            hint = await transcribe.language_hint(bus.client(), number)   # idioma gravado do contato (30 dias)
+        except Exception as exc:  # noqa: BLE001
+            log.debug("wa_phone_lang_hint_failed", error=type(exc).__name__)
+    transcript = await transcribe.audio_bytes_to_text(got[0], got[1], hint) if got else None
     return f"[áudio do cliente, transcrito] {transcript}" if transcript else AUDIO_FALLBACK
 
 
@@ -278,7 +284,7 @@ async def normalize(data: dict[str, Any]) -> dict[str, Any] | None:
     elif mt == "extendedTextMessage":
         text = str(body.get("text") or "")
     elif mt == "audioMessage":
-        text = await _audio_text(data, message, key.get("id"))
+        text = await _audio_text(data, message, key.get("id"), number)
         media = body.get("url")
     elif mt in ("imageMessage", "videoMessage", "documentMessage"):
         kind = mt.removesuffix("Message")
@@ -294,6 +300,8 @@ async def normalize(data: dict[str, Any]) -> dict[str, Any] | None:
         "channel": "whatsapp", "channel_user_id": number, "display_name": data.get("pushName") or None,
         "phone": f"+{number}", "text": text, "media_url": media, "message_id": key.get("id"),
     }
+    if mt == "audioMessage":
+        inbound["audio"] = True   # o cliente falou: a Huda responde em nota de voz (brain/core/voice.py)
     referral = referral_from_context(data, message)
     if referral:
         inbound["referral"] = referral
@@ -623,4 +631,21 @@ async def send(event: dict[str, Any]) -> str | None:
                 ids.append(await _post(c, f"/message/sendText/{_instance()}", {"number": to, "text": part}))
     msg_id = next((i for i in ids if i), None)
     await bus.publish("delivery", {"channel": "whatsapp", "to": to, "id": msg_id})
+    return msg_id
+
+
+async def send_audio(to: str, audio: bytes) -> str | None:
+    """Nota de voz pela Evolution v2: POST /message/sendWhatsAppAudio/{instance} com o áudio em base64 (Ogg/Opus do TTS).
+    Esse endpoint manda como mensagem de voz (ptt); a conversão, se precisar, é da Evolution (o cérebro não tem ffmpeg).
+    "Gravando áudio..." curto antes. Falha levanta (como send); quem chama (channels._whatsapp_voz) cai para o texto."""
+    number = _digits(to)
+    async with _client(timeout=60) as c:
+        try:
+            await c.post(f"{_base()}/chat/sendPresence/{_instance()}",
+                         json={"number": number, "presence": "recording", "delay": 1500}, timeout=5)
+        except Exception as exc:  # noqa: BLE001
+            log.debug("wa_phone_presence_failed", error=type(exc).__name__)
+        msg_id = await _post(c, f"/message/sendWhatsAppAudio/{_instance()}",
+                             {"number": number, "audio": base64.b64encode(audio).decode()})
+    await bus.publish("delivery", {"channel": "whatsapp", "to": number, "id": msg_id, "kind": "audio"})
     return msg_id
