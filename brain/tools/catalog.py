@@ -3,6 +3,7 @@
 search_catalog e get_item consultam primeiro o catálogo do HTC OS (fonte única, integrations/htc_os.py); HTC OS desligado,
 com erro ou sem resultado → catalog_items local (reserva). Cada item leva "source": "htc_os" | "local_fallback".
 Do HTC OS só passam os campos de venda (_do_htc_os, lista fechada): nunca custo, net_price nem fornecedor.
+Com pax (ou adults + children), as variants de cada item vêm ordenadas pelo tamanho do grupo (_variantes_por_grupo).
 trip_options lê os roteiros-modelo do HTC OS (_opcao, lista fechada de campos; limit padrão 3, máx 6;
 até 2 highlights por item, sem campos nulos); profile normalizado por _perfil_modelo (casal, familia, incentivo, luxo,
 outro; senão sem filtro) e, se a consulta com profile falhar, nova tentativa sem ele; sem HTC OS → {"available": false}.
@@ -69,19 +70,101 @@ def _do_htc_os(item: dict[str, Any], lang: str) -> dict[str, Any]:
     }
 
 
+# ── variação pelo tamanho do grupo ──
+# Teste real: casal (2) recebeu Abu Dhabi na variação "Mini Bus até 35 pessoas". Com pax conhecido (pax, ou adults +
+# children), as variants vêm ordenadas: primeiro as que comportam o grupo, da menor capacidade para a maior (a 1ª leva
+# recommended=true); depois as sem capacidade conhecida; depois as "para grupos" (capacidade muito acima do pax);
+# por último as pequenas demais. Sem pax: variants intactas.
+_RX_CAPACIDADE = (
+    re.compile(r"\b(?:ate|up to|upto|max(?:imo|imum)?\.?|hasta|until)\s*(\d{1,3})\b"),
+    re.compile(r"\b(\d{1,3})\s*(?:pessoas|pessoa|pax|people|persons|person|guests|passengers|personas|lugares|assentos|seats|seater)\b"),
+    re.compile(r"\b(\d{1,3})\s*-\s*seater\b"),
+)
+# veículo sem número no nome (capacidade conservadora de passageiros)
+_CAPACIDADE_VEICULO = (("sedan", 3), ("saloon", 3), ("suv", 6))
+
+
+def _capacidade(variante: dict[str, Any]) -> int | None:
+    """Capacidade da variação: campo capacity numérico do HTC OS; senão do rótulo/descrição ("até 35 pessoas",
+    "up to 7 pax", "12 seats", "7-seater", "Sedan", "SUV"). Desconhecida → None."""
+    cap = variante.get("capacity")
+    if isinstance(cap, (int, float)) and not isinstance(cap, bool) and cap > 0:
+        return int(cap)
+    if isinstance(cap, str) and cap.strip().isdigit() and int(cap) > 0:
+        return int(cap)
+    texto = _sem_acento(" ".join(str(variante.get(k) or "") for k in ("label", "name", "description")))
+    for rx in _RX_CAPACIDADE:
+        m = rx.search(texto)
+        if m and int(m.group(1)) > 0:
+            return int(m.group(1))
+    palavras = set(re.findall(r"\w+", texto))
+    return next((n for termo, n in _CAPACIDADE_VEICULO if termo in palavras), None)
+
+
+def _int_pos(valor: Any) -> int:
+    try:
+        n = int(valor or 0)
+    except (TypeError, ValueError):
+        return 0
+    return max(n, 0)
+
+
+def _pax(args: dict[str, Any]) -> int | None:
+    """Pessoas do grupo: pax ou adults + children (da conversa ou da ficha da viagem). Desconhecido → None."""
+    n = _int_pos(args.get("pax")) or (_int_pos(args.get("adults")) + _int_pos(args.get("children")))
+    return n or None
+
+
+def _grande_demais(cap: int, pax: int) -> bool:
+    """Variação "para grupos": bem maior que o grupo (casal num Mini Bus 35; SUV de 6 para 2 ainda serve)."""
+    return cap > 3 * pax and cap - pax >= 8
+
+
+def _variantes_por_grupo(variantes: list[dict[str, Any]], pax: int | None) -> list[dict[str, Any]]:
+    if not pax or not variantes:
+        return variantes
+    cabem, sem_cap, grupos, pequenas = [], [], [], []
+    for v in variantes:
+        cap = _capacidade(v)
+        if cap is None:
+            sem_cap.append(v); continue
+        v = {**v, "capacity": cap, "fits_group": cap >= pax}
+        if cap < pax:
+            pequenas.append(v)
+        elif _grande_demais(cap, pax):
+            grupos.append({**v, "note": "para grupos"})
+        else:
+            cabem.append(v)
+    cabem.sort(key=lambda v: v["capacity"])
+    grupos.sort(key=lambda v: v["capacity"])
+    pequenas.sort(key=lambda v: -v["capacity"])
+    if cabem:
+        cabem[0] = {**cabem[0], "recommended": True}
+    elif not sem_cap and grupos:
+        grupos[0] = {**grupos[0], "recommended": True}   # só há variação grande: a menor delas
+    return cabem + sem_cap + grupos + pequenas
+
+
+def _com_grupo(item: dict[str, Any], pax: int | None) -> dict[str, Any]:
+    if not pax or not item.get("variants"):
+        return item
+    return {**item, "variants": _variantes_por_grupo(item["variants"], pax), "group_pax": pax}
+
+
 async def _buscar_htc_os(args: dict[str, Any]) -> list[dict[str, Any]]:
     itens = await htc_os.catalogo_buscar(args.get("query") or "", type=_kind_htc_os(args.get("kind")),
                                          emirate=args.get("emirate") or None, limit=int(args.get("limit") or 8),
                                          date=str(args.get("travel_date") or "").strip() or None)
     lang = _idioma(args)
-    out = [_do_htc_os(i, lang) for i in itens or []]
+    pax = _pax(args)
+    out = [_com_grupo(_do_htc_os(i, lang), pax) for i in itens or []]
     if args.get("max_price_usd"):
         teto = float(args["max_price_usd"])
         out = [i for i in out if i["sell_price_usd"] is not None and float(i["sell_price_usd"]) <= teto]
     return out
 
 
-@tool("search_catalog", "Busca produtos ativos por tipo (hotel, transfer, tour, atracao, restaurante, aeroporto, extra, insurance; experience/package/visa/esim buscam só pelo texto), texto, emirado, adequação (family, honeymoon, luxury, budget, halal, vegetarian) e mercado. Preços já com markup em USD. language (pt/en/es/ar) = idioma do cliente para o nome do item. travel_date (YYYY-MM-DD, opcional) = data da atividade: item fora de temporada nessa data não volta.", {"kind": str, "query": str, "emirate": str, "suitable_for": str, "market_code": str, "max_price_usd": float, "limit": int, "language": str, "travel_date": str})
+@tool("search_catalog", "Busca produtos ativos por tipo (hotel, transfer, tour, atracao, restaurante, aeroporto, extra, insurance; experience/package/visa/esim buscam só pelo texto), texto, emirado, adequação (family, honeymoon, luxury, budget, halal, vegetarian) e mercado. Preços já com markup em USD. language (pt/en/es/ar) = idioma do cliente para o nome do item. travel_date (YYYY-MM-DD, opcional) = data da atividade: item fora de temporada nessa data não volta. pax (ou adults + children) = pessoas do grupo, quando souber: variants vêm ordenadas pela menor que comporta o grupo (recommended=true), as grandes demais no fim com note \"para grupos\".", {"kind": str, "query": str, "emirate": str, "suitable_for": str, "market_code": str, "max_price_usd": float, "limit": int, "language": str, "travel_date": str, "pax": int, "adults": int, "children": int})
 async def search_catalog(args: dict[str, Any]) -> dict[str, Any]:
     if htc_os.enabled():
         itens = await _buscar_htc_os(args)
@@ -110,12 +193,12 @@ async def search_catalog(args: dict[str, Any]) -> dict[str, Any]:
     return ok([{**r, "source": FONTE_LOCAL} for r in rows])
 
 
-@tool("get_item", "Detalhe completo de um item do catálogo pelo id ou sku (sku = code do catálogo HTC OS). language (pt/en/es/ar) = idioma do cliente para o nome.", {"id": str, "sku": str, "language": str})
+@tool("get_item", "Detalhe completo de um item do catálogo pelo id ou sku (sku = code do catálogo HTC OS). language (pt/en/es/ar) = idioma do cliente para o nome. pax (ou adults + children) = pessoas do grupo: variants ordenadas como no search_catalog.", {"id": str, "sku": str, "language": str, "pax": int, "adults": int, "children": int})
 async def get_item(args: dict[str, Any]) -> dict[str, Any]:
     if htc_os.enabled() and (args.get("sku") or args.get("id")):
         item = await htc_os.catalogo_item(args.get("sku") or args.get("id"))
         if item:
-            return ok(_do_htc_os(item, _idioma(args)))
+            return ok(_com_grupo(_do_htc_os(item, _idioma(args)), _pax(args)))
     if args.get("id"):
         row = await db.fetchrow("SELECT * FROM catalog_items WHERE id = $1", args["id"])
     else:
