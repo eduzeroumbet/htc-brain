@@ -14,3 +14,4 @@ agents:
   market_intel: { timeout_s: 600, max_turns: 30 }
   suppliers_pricing: { timeout_s: 600, max_turns: 28 }
   prospector: { timeout_s: 600, max_turns: 24 }
+  market_analyst: { timeout_s: 600, max_turns: 28 }
