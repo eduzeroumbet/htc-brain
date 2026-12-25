@@ -9,6 +9,8 @@
   interjeição de abertura isolada ("Perfeito!", "Great,").
 - `parse_desk_output(text)` — valida o JSON do balcão de propostas (esquema fechado).
 - `tool_denied(...)` — allowlist no servidor: ferramenta fora de `allowed` ou na lista negada → motivo da negação.
+- `sem_valores(text, lang)` / `limitar_itens(text)` — modo "Crie seu roteiro": tira frases com valor monetário e deixa no
+  máximo 4 marcadores [[item:CODE]] por resposta. `MONEY_RX` também decide se a nota de voz vai com o texto escrito.
 Só biblioteca padrão.
 """
 from __future__ import annotations
@@ -271,3 +273,79 @@ _MOMENTO = {
 
 def holding_reply(lang: str | None) -> str:
     return _MOMENTO.get((lang or "pt").split("-")[0].lower(), _MOMENTO["en"])
+
+
+# ───────────────────────── valores monetários (modo "Crie seu roteiro" e nota de voz) ─────────────────────────
+# moeda (símbolo, código ou nome) colada a um número, antes ou depois: "US$ 1.200", "AED 500", "500 AED", "R$ 3 mil",
+# "1.200 dólares", "€200", "₹ 50,000", "3k USD"; e desconto em porcentagem ("10% de desconto", "15% off")
+_MOEDA_SIMBOLO = r"(?:US\$|U\$|R\$|A\$|C\$|\$|€|£|₹)"
+_MOEDA_PALAVRA = (r"(?:USD|AED|SAR|EUR|BRL|GBP|INR|RUB|QAR|KWD|OMR|BHD|CHF|Dhs?\.?|Rs\.?|dirh[aã]ms?|d[ií]rhams?|"
+                  r"d[oó]lar(?:es)?|dollars?|dollari|reais|reales|euros?|libras?|pounds?|sterline|rupees?|r[uú]pias?|"
+                  r"rupie|rupaye|riyals?|riais|riales|rublos?|roubles?|rubli|рубл\w*|руб\.?|доллар\w*|дирхам\w*|евро|"
+                  r"درهم|دراهم|دولار|ريال|روبية)")
+_NUMERO = r"\d[\d.,\u00a0\u202f ]*\d|\d"     # 1.200 · 1,200 · 50 000 (espaço comum ou fino, nunca quebra de linha)
+_ESCALA = r"(?:\s?(?:mil|k|mi|milh[õo]es|millones|thousand|million|mille|millions|tausend|millionen|тыс\.?|млн|ألف|lakh))?"
+MONEY_RX = re.compile(
+    rf"{_MOEDA_SIMBOLO}\s?(?:{_NUMERO}){_ESCALA}"
+    rf"|(?<![\w$])(?:{_MOEDA_PALAVRA})\s?(?:{_NUMERO}){_ESCALA}(?!\w)"
+    rf"|(?<![\w.,])(?:{_NUMERO}){_ESCALA}\s?(?:{_MOEDA_SIMBOLO}|(?:{_MOEDA_PALAVRA})(?!\w))"
+    r"|\d+\s?%\s?(?:de\s|of\s)?(?:desconto|descuento|discount|off|rabatt|sconto|remise|скидк\w*|خصم)",
+    re.I)
+
+# frase que entra no lugar das frases com valor removidas (a equipe manda os valores na proposta)
+AVISO_VALORES = {
+    "pt": "Os valores chegam na proposta que a equipe envia depois que você mandar o roteiro.",
+    "en": "The team sends the prices in your proposal once you submit the itinerary.",
+    "es": "Los valores llegan en la propuesta que el equipo envía cuando mandes el itinerario.",
+    "ar": "تصلك الأسعار في العرض الذي يرسله الفريق بعد أن ترسل البرنامج.",
+    "ru": "Цены придут в предложении, которое команда пришлёт после того, как вы отправите маршрут.",
+    "fr": "Les tarifs arrivent dans la proposition que l'équipe envoie après l'envoi de votre itinéraire.",
+    "de": "Die Preise kommen mit dem Angebot, das das Team schickt, sobald Sie die Reiseroute absenden.",
+    "it": "I prezzi arrivano nella proposta che il team invia dopo che avrai mandato l'itinerario.",
+    "hi": "Itinerary bhejne ke baad team proposal mein saari keemat bhej degi.",
+}
+
+
+def tem_valor(text: str) -> bool:
+    return bool(MONEY_RX.search(text or ""))
+
+
+def sem_valores(text: str, lang: str | None = None) -> str:
+    """Modo "Crie seu roteiro": nenhuma frase com valor monetário chega ao cliente. Tira a frase inteira (não só o número,
+    que deixaria "a partir de por pessoa") e, se tirou alguma, fecha com AVISO_VALORES no idioma. Sem valor: texto intacto."""
+    if not tem_valor(text):
+        return text
+    linhas = []
+    for linha in (text or "").split("\n"):
+        if not linha.strip():
+            linhas.append("")
+            continue
+        frases = [f for f in re.split(r"(?<=[.!?…])\s+", linha) if not MONEY_RX.search(f)]
+        if frases:
+            linhas.append(" ".join(frases))
+    out = re.sub(r"\n{3,}", "\n\n", "\n".join(linhas)).strip()
+    aviso = AVISO_VALORES.get((lang or "pt").split("-")[0].lower(), AVISO_VALORES["en"])
+    return f"{out}\n{aviso}" if out else aviso
+
+
+# marcador de item do catálogo do HTC OS que a página "Crie seu roteiro" troca por um cartão: [[item:CODE]]
+ITEM_MARKER_RX = re.compile(r"\[\[\s*item\s*:\s*([A-Za-z0-9][A-Za-z0-9._/-]{0,63})\s*\]\]", re.I)
+MAX_ITEM_MARKERS = 4
+
+
+def limitar_itens(text: str, maximo: int = MAX_ITEM_MARKERS) -> str:
+    """No máximo `maximo` marcadores [[item:CODE]] distintos por resposta (os primeiros); os demais saem (o nome fica).
+    Marcador repetido do mesmo código conta uma vez."""
+    vistos: list[str] = []
+
+    def _troca(m: re.Match[str]) -> str:
+        code = m.group(1)
+        if code in vistos:
+            return f"[[item:{code}]]"
+        if len(vistos) >= maximo:
+            return ""
+        vistos.append(code)
+        return f"[[item:{code}]]"
+
+    out = ITEM_MARKER_RX.sub(_troca, text or "")
+    return re.sub(r"[ \t]{2,}", " ", out).strip()

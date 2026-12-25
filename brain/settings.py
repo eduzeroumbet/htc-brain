@@ -94,6 +94,10 @@ class Settings(BaseSettings):
     evolution_instance: str = Field("huda", alias="EVOLUTION_INSTANCE")
     evolution_webhook_token: str = Field("", alias="EVOLUTION_WEBHOOK_TOKEN")           # vazio = /webhooks/evolution recusa tudo
     huda_phone_number: str = Field("", alias="HUDA_PHONE_NUMBER")                       # número público da Huda no telefone (só exibição)
+    # resposta da Huda em nota de voz no WhatsApp (brain/core/voice.py): OpenAI TTS com a OPENAI_API_KEY da transcrição
+    huda_voice_replies: bool = Field(True, alias="HUDA_VOICE_REPLIES")                  # false = só texto
+    huda_tts_voice: str = Field("coral", alias="HUDA_TTS_VOICE")                        # voz feminina da OpenAI
+    huda_tts_model: str = Field("gpt-4o-mini-tts", alias="HUDA_TTS_MODEL")
     # HTC OS (painel da High Class, brain/integrations/htc_os.py): vazio = integração desligada, sem erro
     htc_os_url: str = Field("", alias="HTC_OS_URL")                     # ex.: https://higclass.llc (sem barra no fim)
     htc_os_hub_token: str = Field("", alias="HTC_OS_HUB_TOKEN")         # Bearer nos dois sentidos (ingest e /webhooks/htc-os/reply)

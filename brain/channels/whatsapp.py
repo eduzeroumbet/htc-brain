@@ -63,6 +63,15 @@ async def _clear_via_phone(number: str) -> None:
         log.debug("wa_phone_via_clear_failed", error=type(exc).__name__)
 
 
+async def _language_hint(number: str, transcribe: Any) -> str | None:
+    """Idioma gravado do contato para a transcrição (transcribe.language_hint). Redis fora = sem dica."""
+    try:
+        return await transcribe.language_hint(bus.client(), number)
+    except Exception as exc:  # noqa: BLE001
+        log.debug("wa_lang_hint_failed", error=type(exc).__name__)
+        return None
+
+
 async def handle_webhook(payload: dict[str, Any]) -> int:
     """Normaliza e publica cada mensagem recebida. Retorna quantas publicou."""
     n = 0
@@ -86,8 +95,9 @@ async def handle_webhook(payload: dict[str, Any]) -> int:
                     text = msg["text"]["body"]
                 elif t == "audio":
                     media = msg[t].get("id")
-                    from brain.core.transcribe import whatsapp_audio_to_text
-                    transcript = await whatsapp_audio_to_text(media)
+                    from brain.core import transcribe
+                    hint = await _language_hint(msg["from"], transcribe)
+                    transcript = await transcribe.whatsapp_audio_to_text(media, hint)
                     text = f"[áudio do cliente, transcrito] {transcript}" if transcript else AUDIO_FALLBACK
                 elif t in ("image", "document", "video"):
                     media = msg[t].get("id")
@@ -105,6 +115,8 @@ async def handle_webhook(payload: dict[str, Any]) -> int:
                     "channel": "whatsapp", "channel_user_id": msg["from"], "display_name": contacts.get(msg["from"]),
                     "phone": f"+{msg['from']}", "text": text, "media_url": media, "message_id": msg.get("id"),
                 }
+                if t == "audio":
+                    inbound["audio"] = True   # o cliente falou: a Huda responde em nota de voz (brain/core/voice.py)
                 referral = referral_de_anuncio(msg)
                 if referral:
                     inbound["referral"] = referral
@@ -167,3 +179,32 @@ async def send(event: dict[str, Any]) -> str | None:
         msg_id = r.json().get("messages", [{}])[0].get("id")
         await bus.publish("delivery", {"channel": "whatsapp", "to": to, "id": msg_id})
         return msg_id   # wamid: quem precisa do id (resposta da equipe pelo HTC OS) usa; o dispatch ignora
+
+
+async def send_audio(to: str, audio: bytes, mime: str = "audio/ogg") -> str | None:
+    """Nota de voz: upload em /{phone_number_id}/media (type audio/ogg) e mensagem type "audio" com o id.
+    "voice": true pede a exibição como mensagem de voz (Ogg/Opus); se a Graph recusar o campo (400), reenvia sem ele.
+    Falha levanta (http_failure); quem chama (channels._whatsapp_voz) cai para o texto. Sem número nem corpo no log."""
+    s = get_settings()
+    headers = {"Authorization": f"Bearer {s.wa_access_token}"}
+    async with httpx.AsyncClient(timeout=30, headers=headers) as c:
+        up = await c.post(f"{GRAPH}/{s.wa_phone_number_id}/media", data={"messaging_product": "whatsapp", "type": mime},
+                          files={"file": ("huda.ogg", audio, mime)})
+        if up.status_code >= 400:
+            log.error("wa_audio_upload_failed", status=up.status_code)
+            raise http_failure("whatsapp media", up.status_code, up.headers.get("Retry-After"))
+        media_id = (up.json() or {}).get("id")
+        if not media_id:
+            raise http_failure("whatsapp media", 502)
+        body: dict[str, Any] = {"messaging_product": "whatsapp", "to": to, "type": "audio",
+                                "audio": {"id": media_id, "voice": True}}
+        r = await c.post(f"{GRAPH}/{s.wa_phone_number_id}/messages", json=body)
+        if r.status_code == 400:
+            body["audio"] = {"id": media_id}
+            r = await c.post(f"{GRAPH}/{s.wa_phone_number_id}/messages", json=body)
+        if r.status_code >= 400:
+            log.error("wa_audio_send_failed", status=r.status_code)
+            raise http_failure("whatsapp audio", r.status_code, r.headers.get("Retry-After"))
+        msg_id = (r.json().get("messages") or [{}])[0].get("id")
+        await bus.publish("delivery", {"channel": "whatsapp", "to": to, "id": msg_id, "kind": "audio"})
+        return msg_id
