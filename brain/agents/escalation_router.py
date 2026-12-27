@@ -209,7 +209,13 @@ class EscalationRouterAgent(BaseAgent):
 
         data = await self._jev(text, channel, known_market) or await self._haiku(text, channel, known_market)
 
-        lang = (data.get("language") or (lead or {}).get("language") or self._guess_language(text)).split("-")[0]
+        # idioma: pedido explícito > saudação curta conhecida ("Oi" é pt mesmo vindo de +971) > modelo > idioma do lead >
+        # evidência no texto > DDI (só quando o texto não tem idioma) > palpite. Teste real de 27/12/2026: "Oi" respondido em árabe.
+        por_telefone = idioma_pelo_telefone(event.get("channel_user_id"))[0] if channel in PHONE_CHANNELS else None
+        sem_evidencia = not (pedido_de_idioma(text) or idioma_saudacao(text) or data.get("language")
+                             or (lead or {}).get("language") or idioma_do_texto(text) or por_telefone)
+        lang = (pedido_de_idioma(text) or idioma_saudacao(text) or data.get("language") or (lead or {}).get("language")
+                or idioma_do_texto(text) or por_telefone or self._guess_language(text)).split("-")[0]
         market_code = known_market or phone_market or data.get("market_code") or LANG_TO_MARKET.get(lang)
         if not market_code and lang == "en":
             low = text.lower()
@@ -219,7 +225,7 @@ class EscalationRouterAgent(BaseAgent):
             market_code = "GB" if lang == "en" and not known_market else INTL
         elif market_code == "GB" and lang != "en" and not (known_market or phone_market):
             market_code = INTL   # GB só pelo palpite do modelo e o cliente não escreve em inglês: não cota em libra
-        if not data.get("language"):
+        if sem_evidencia:   # nada no texto, no lead nem no DDI: o idioma do mercado desempata o palpite "en"
             lang = MARKET_TO_LANG.get(market_code, lang) if lang == "en" else lang
 
         triggers = list(dict.fromkeys(kw_hits))

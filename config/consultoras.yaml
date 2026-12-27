@@ -1,0 +1,9 @@
+# Consultoras da equipe (brain/settings.py → consultoras_config / consultora_por_numero).
+# Só marca a ORIGEM das mensagens: não é papel nem permissão. A Huda atende normalmente; as mensagens que chegam do número
+# de uma consultora com reference: true são gravadas como referência (messages.jev: origem=consultora, consultora=<id>,
+# referencia=true) para revisar depois as conversas de teste reais (ex.: a de 27/12/2026).
+consultoras:
+  - id: larissa
+    name: "Larissa Wilson"
+    whatsapp: "+971 56 135 5998"
+    reference: true

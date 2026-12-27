@@ -462,7 +462,8 @@ def sem_nome_inventado(text: str, permitidos: set[str]) -> str:
 _PRAZO_RX = re.compile(
     r"(?:\b(?:em|dentro de|nas? pr[óo]xim[oa]s?|at[ée]|in|within|in the next|under|en|en los pr[óo]ximos|en menos de|"
     r"en unos|em uns|em cerca de)\s+(?:at[ée]\s+|no m[áa]ximo\s+|uns?\s+|umas?\s+|cerca de\s+|about\s+|around\s+|"
-    r"less than\s+|menos de\s+)?\d+(?:[.,]\d+)?\s*(?:a\s*\d+\s*)?(?:min(?:uto)?s?|minutes?|h|hs|hrs?|horas?|hours?)\b"
+    r"less than\s+|menos de\s+)?(?:\d+(?:[.,]\d+)?|uma|duas|dois|tr[êe]s|meia|one|two|three|half an?|an|una|dos|tres|media)"
+    r"\s*(?:a\s*\d+\s*)?(?:min(?:uto)?s?|minutes?|h|hs|hrs?|horas?|hours?)\b"
     r"|\b(?:ainda hoje|hoje ainda|hoje mesmo|at[ée] o (?:fim|final) do dia|at[ée] amanh[ãa]|amanh[ãa] cedo|later today|"
     r"by tonight|by tomorrow|by (?:the )?end of (?:the )?day|today|tonight|hoy mismo|m[áa]s tarde hoy|esta noche|"
     r"ma[ñn]ana temprano|hoje)\b)", re.I)
@@ -471,6 +472,11 @@ _EQUIPE_RX = re.compile(
     r"\b(equipe|time|proposta|or[çc]amento|cota[çc][ãa]o|valores|retorno|resposta|confirma\w*|envi[oa]\w*|mand[oa]\w*|"
     r"retorn\w*|volto|te passo|team|proposal|quote|send|sending|sent|get back|reply|confirm\w*|equipo|propuesta|"
     r"presupuesto|cotizaci[óo]n|te env[íi]o|te mando)\b", re.I)
+# árabe: sem \b (prefixos colados: "وسنرسل", "العرض"); "خلال ساعتين" = em duas horas
+_PRAZO_AR_RX = re.compile(r"(?:خلال|في غضون|في خلال|بعد|في أقل من)\s+(?:[\d٠-٩]+\s*(?:دقيقة|دقائق|ساعة|ساعات)|ساعتين|ساعة|"
+                          r"نصف ساعة|ربع ساعة|دقائق)|اليوم|الليلة|غدا|غداً|قبل نهاية اليوم")
+_PRAZO_AR_FORTE_RX = re.compile(r"خلال|في غضون|في أقل من")
+_EQUIPE_AR_RX = re.compile(r"فريق|عرض|سعر|نرسل|يرسل|ترسل|أرسل|ارسل|الرد|نعود|سنعود|التأكيد|نؤكد|يؤكد")
 AVISO_PRAZO = {
     "pt": "A equipe confere a disponibilidade e te envia a proposta por aqui.",
     "en": "The team checks availability and sends you the proposal right here.",
@@ -487,6 +493,9 @@ AVISO_PRAZO = {
 def tem_prazo_equipe(frase: str) -> bool:
     """Frase com prazo concreto (minutos, horas, "ainda hoje") ligado a equipe/proposta/envio. "O safári dura 6 horas",
     "Abu Dhabi fica a 1h30" e "em 2 horas você chega em Abu Dhabi" não contam."""
+    if _PRAZO_AR_RX.search(frase or "") and (_EQUIPE_AR_RX.search(frase) or _PRAZO_AR_FORTE_RX.search(frase)
+                                             or _EQUIPE_RX.search(frase)):
+        return True
     if not _PRAZO_RX.search(frase or ""):
         return False
     return bool(_EQUIPE_RX.search(frase) or _PRAZO_FORTE_RX.search(frase))
@@ -496,14 +505,14 @@ def sem_prazo_equipe(text: str, lang: str | None = None, autorizado: str | None 
     """Troca a frase com prazo da equipe pela frase padrão no idioma (uma vez). Com texto autorizado na config, fica."""
     if autorizado and autorizado.strip():
         return text
-    if not text or not _PRAZO_RX.search(text):
+    if not text or not (_PRAZO_RX.search(text) or _PRAZO_AR_RX.search(text)):
         return text
     aviso = AVISO_PRAZO.get((lang or "pt").split("-")[0].lower(), AVISO_PRAZO["en"])
     trocou = False
     linhas = []
     for linha in text.split("\n"):
         novas = []
-        for f in re.split(r"(?<=[.!?…])\s+", linha):
+        for f in re.split(r"(?<=[.!?…؟])\s+", linha):
             if tem_prazo_equipe(f):
                 if not trocou:
                     novas.append(aviso)

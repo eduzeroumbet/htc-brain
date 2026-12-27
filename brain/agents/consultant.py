@@ -10,11 +10,11 @@ from typing import Any
 
 import structlog
 
-from brain.core import bus, consent, db, guardrails, jev, lease, voice
+from brain.core import bus, consent, db, ficha, guardrails, jev, lease, rajada, voice
 from brain.core.agent_base import RISKY_TOOLS, AgentResult, BaseAgent
 from brain.core.prompts import fill_agency_placeholders, render
 from brain.integrations import htc_os
-from brain.settings import escalation_config
+from brain.settings import consultora_por_numero, escalation_config, handoff_config
 from brain.tools import call_tool, catalog, crm, handoff, knowledge, names, payments, quotes
 
 log = structlog.get_logger(__name__)
@@ -179,7 +179,11 @@ def ficha_viagem(lead: dict[str, Any], historico: list[dict[str, Any]], intent: 
         pax.append(f"adultos={lead['pax_adults']}")
     if lead.get("pax_children"):
         pax.append(f"criancas={lead['pax_children']}")
-    quem = _v(*pax, f.get("idades") and f"idades={f['idades']}")
+    # idade por criança da ficha estruturada (leads.trip_sheet, brain/core/ficha.py): o que já foi dito não se pergunta de novo
+    sheet = ficha.ler(lead)
+    cr = ficha.criancas(sheet, lead.get("pax_children"), f.get("idades"))
+    idades_ficha = _valor_ficha(", ".join(cr["conhecidas"])) if sheet.get("children") and cr["conhecidas"] else ""
+    quem = _v(*pax, (f.get("idades") and f"idades={f['idades']}") or (idades_ficha and f"idades={idades_ficha}"))
     perfil = _v(lead.get("occasion") and f"ocasiao={lead['occasion']}", lead.get("segment") and f"segmento={lead['segment']}",
                 f.get("perfil") and f"perfil={f['perfil']}")
     orcamento = " a ".join(str(lead[k]) for k in ("budget_usd_min", "budget_usd_max") if lead.get(k) is not None)
@@ -189,8 +193,12 @@ def ficha_viagem(lead: dict[str, Any], historico: list[dict[str, Any]], intent: 
     n = _perguntas_feitas(historico)
     linhas = ["[ficha da viagem: uso interno]"]
     linhas += [f"{nome}: {valor}" if valor else f"{nome}: FALTA" for nome, valor in essenciais]
-    if lead.get("pax_children") and not f.get("idades"):
-        linhas.append("idades das crianças: FALTA")
+    if sheet.get("children") or (lead.get("pax_children") and not f.get("idades")):
+        if cr["faltam"]:
+            ja = f"; já informadas, não pergunte de novo: {idades_ficha}" if idades_ficha else ""
+            linhas.append(f"idades das crianças: FALTA ({_valor_ficha(', '.join(cr['quem_falta']))}){ja}; pergunte só pela que falta")
+        elif idades_ficha:
+            linhas.append(f"idades das crianças: já informadas ({idades_ficha}); não pergunte de novo")
     linhas += [f"{nome} (complementar): {valor or 'não sabe'}" for nome, valor in complementares]
     linhas.append(f"perguntas_de_descoberta_feitas={n}")
     if quando:
@@ -234,6 +242,13 @@ HANDOFF_PENDING_NOTE = (" humano_acionado_mas_ausente=True (a equipe ainda não 
                         "novo que vai confirmar; se for falar do acompanhamento, diga só que a equipe em Dubai acompanha o pedido, sem "
                         "'cuidar pessoalmente', recepção ou serviço que o cliente não pediu)")
 RETRY_DELAYS_S = (120, 600)   # falha do agente: nova tentativa da mesma mensagem em 2 min (retry=1) e 10 min (retry=2)
+# mensagens do cliente depois desta (rajada): conferido depois da janela, ao pegar o lock e antes de enviar
+MAIS_NOVA_SQL = ("SELECT count(*) AS n FROM messages WHERE conversation_id = $1 AND direction = 'in' AND created_at > (SELECT max(created_at) "
+                 "FROM messages WHERE conversation_id = $1 AND direction = 'in' AND body = $2)")
+# total em dinheiro contraditório (guardrails.checar_valores): uma nova tentativa com a correção; persistindo, o valor sai
+VALORES_CONTRADITORIOS = ("dois_totais", "mudou_sem_motivo")
+# a Huda perguntou idade na última resposta: número solto na resposta do cliente é idade de criança (ficha.mesclar_mensagem)
+_PERGUNTOU_IDADE_RX = re.compile(r"\b(idades?|anos|ages?|how old|edad(es)?|años)\b|عمر|أعمار|возраст", re.I)
 
 
 # balcão de propostas (cron, o cliente não está esperando na tela): montar pelo catálogo passou de 10 etapas no teste de 25/12/2026
@@ -260,7 +275,22 @@ class ConsultantAgent(BaseAgent):
                 "payments": payments.server(), "knowledge": knowledge.server(), "handoff": handoff.server()}
 
     async def handle_inbound(self, event: dict[str, Any], triage: dict[str, Any]) -> None:
-        """event = mensagem normalizada pelo canal; triage = saída do roteador (idioma, intenção, mercado, risco)."""
+        """event = mensagem normalizada pelo canal; triage = saída do roteador (idioma, intenção, mercado, risco).
+        Rajada (brain/core/rajada.py): o lock da conversa, se pego, é sempre devolvido aqui."""
+        trava: dict[str, Any] = {}
+        try:
+            await self._handle_inbound(event, triage, trava)
+        finally:
+            if trava.get("token"):
+                await rajada.liberar(trava["conv"], trava["token"])
+
+    @staticmethod
+    async def _chegou_mais_nova(conv_id: str, texto: str) -> bool:
+        """O cliente mandou mensagem depois desta: quem responde é a mais nova, com tudo (rajada = uma resposta só)."""
+        newer = await db.fetchrow(MAIS_NOVA_SQL, conv_id, texto)
+        return int((newer or {}).get("n", 0)) > 0
+
+    async def _handle_inbound(self, event: dict[str, Any], triage: dict[str, Any], trava: dict[str, Any]) -> None:
         t0 = time.perf_counter()
         market_code = triage.get("market_code") or event.get("market_code") or "BR"
         lead = await db.upsert_lead(event["channel"], event["channel_user_id"], market_code=market_code,
@@ -271,18 +301,33 @@ class ConsultantAgent(BaseAgent):
         retry = int(event.get("retry") or 0)   # nova tentativa após falha do agente: a mensagem já está registrada
         if not brief:
             if not retry:
+                jev_log = {k: triage.get(k) for k in ("engine", "urgency", "confidence", "flags", "jev_raw")}
+                consultora = consultora_por_numero(event["channel_user_id"]) if event["channel"] == "whatsapp" else None
+                if consultora and consultora.get("reference", True):
+                    # mensagem de consultora da equipe (config/consultoras.yaml): gravada como referência; não é papel nem permissão
+                    jev_log.update(origem="consultora", consultora=str(consultora.get("id") or ""), referencia=True)
+                    log.info("consultora_reference_message", consultora=consultora.get("id"), conversation=str(conv["id"])[:8])
                 await db.log_message(str(conv["id"]), "in", "client", event.get("text", ""), channel_message_id=event.get("message_id"),
                                      language=triage.get("language"), intent=triage.get("intent"), sentiment=triage.get("sentiment"),
-                                     jev={k: triage.get(k) for k in ("engine", "urgency", "confidence", "flags", "jev_raw")})
-                # debounce: se o cliente mandou outra mensagem logo em seguida, quem responde é a última (com o histórico completo)
-                await asyncio.sleep(6)
-            newer = await db.fetchrow("SELECT count(*) AS n FROM messages WHERE conversation_id = $1 AND direction = 'in' AND created_at > (SELECT max(created_at) FROM messages WHERE conversation_id = $1 AND direction = 'in' AND body = $2)", str(conv["id"]), event.get("text", ""))
-            if int((newer or {}).get("n", 0)) > 0:
+                                     jev=jev_log)
+                # rajada: janela contada desta mensagem (INBOUND_DEBOUNCE_SECONDS) e áudio do cliente ainda em transcrição
+                # segura a janela; se o cliente mandou outra mensagem, quem responde é a última (com o histórico completo)
+                await asyncio.sleep(rajada.janela_s())
+                await rajada.esperar_audio(event["channel"], event["channel_user_id"])
+            if await self._chegou_mais_nova(str(conv["id"]), event.get("text", "")):
+                await rajada.guardar_notas(str(conv["id"]), list(event.get("system_notes") or []))   # avisos vão para quem responde
                 return
             # anti-spam: a mesma mensagem repetida 3+ vezes seguidas não recebe mais resposta
             last_in = await db.fetch("SELECT body FROM messages WHERE conversation_id = $1 AND direction = 'in' ORDER BY created_at DESC LIMIT 3", str(conv["id"]))
             if len(last_in) == 3 and len({(m["body"] or "").strip() for m in last_in}) == 1:
                 return
+        # lock por conversa: uma resposta em preparo por vez (quem chega durante a geração espera e responde com tudo)
+        trava["conv"] = str(conv["id"])
+        trava["token"] = await rajada.adquirir(str(conv["id"]))
+        if not brief and await self._chegou_mais_nova(str(conv["id"]), event.get("text", "")):
+            await rajada.guardar_notas(str(conv["id"]), list(event.get("system_notes") or []))   # chegou outra enquanto esperava
+            return
+        event = {**event, "system_notes": [*(event.get("system_notes") or []), *await rajada.tomar_notas(str(conv["id"]))]}
         flags = triage.get("flags") or {}
         if flags.get("vip") and not lead.get("vip"):
             await db.execute("UPDATE leads SET vip = true WHERE id = $1", str(lead["id"]))
@@ -320,10 +365,21 @@ class ConsultantAgent(BaseAgent):
                          "idioma dele, a resposta com essa informação (sem copiar o texto da equipe ao pé da letra se ele não estiver no idioma ou no tom "
                          "da conversa) e um próximo passo concreto. Não diga que a mensagem veio de um painel nem cite processos internos.")
         builder = modo_builder(event)
+        # ficha estruturada (brain/core/ficha.py): datas e idade de cada criança lidas da mensagem do cliente, sem LLM
+        hoje = __import__('datetime').date.today()
+        sheet = ficha.ler(lead)
+        if not brief and not builder:
+            ultima_sua = next((str(h.get("body") or "") for h in reversed(history) if h["direction"] == "out"), "")
+            perguntou_idade = "?" in ultima_sua and bool(_PERGUNTOU_IDADE_RX.search(ultima_sua))
+            nova, mudou = ficha.mesclar_mensagem(sheet, event.get("text", ""), hoje, lead.get("pax_children"), perguntou_idade)
+            if mudou:
+                sheet = nova
+                await self._salvar_ficha(str(lead["id"]), sheet)
+        lead = {**lead, "trip_sheet": sheet}
         if builder:   # "Crie seu roteiro": regras do modo + resumo da montagem no lugar da ficha (sem qualificação nem prazo)
-            ficha = bloco_builder(event, triage.get("language") or event.get("language") or lead.get("language"))
+            bloco_ficha = bloco_builder(event, triage.get("language") or event.get("language") or lead.get("language"))
         else:
-            ficha = ficha_viagem(lead, history, triage.get("intent"), "" if brief else event.get("text", ""))   # fora dos blocos do cliente; valores neutralizados
+            bloco_ficha = ficha_viagem(lead, history, triage.get("intent"), "" if brief else event.get("text", ""))   # fora dos blocos do cliente; valores neutralizados
         # nota de voz no WhatsApp (brain/core/voice.py): decide antes de responder para o texto já sair "falável"
         voz = await voice.decidir_voz(event, triage, lead)
         if voz:
@@ -335,7 +391,7 @@ class ConsultantAgent(BaseAgent):
             f"{HANDOFF_PENDING_NOTE if triage.get('handoff_pending') else ''}\n"
             f"{guardrails.DATA_RULE}\n"
             f"[perfil do lead]\n{guardrails.untrusted('perfil_lead', json.dumps(profile, default=str, ensure_ascii=False), 3000)}\n"
-            f"{ficha + chr(10) if ficha else ''}"
+            f"{bloco_ficha + chr(10) if bloco_ficha else ''}"
             f"[histórico da conversa — NÃO repita perguntas já feitas nem se apresente de novo]\n{guardrails.untrusted('historico', hist_txt, 12000)}\n"
             f"{'[última mensagem do cliente — você retorna agora com a confirmação da equipe]' if brief else '[mensagem do cliente agora]'}\n"
             f"{guardrails.untrusted('mensagem_cliente', event.get('text', ''))}"
@@ -369,7 +425,14 @@ class ConsultantAgent(BaseAgent):
         if builder:   # filtro final do "Crie seu roteiro": nenhum valor monetário e no máximo 4 [[item:CODE]]
             reply = guardrails.limitar_itens(guardrails.sem_valores(
                 reply, triage.get("language") or event.get("language") or lead.get("language")))
+        else:
+            reply = await self._valores_coerentes(reply, user_prompt, market_code, conv, lead, sheet, history, triage)
+            reply = self._saida_cliente(reply, event, lead, sheet, history, triage)
 
+        if not brief and await self._chegou_mais_nova(str(conv["id"]), event.get("text", "")):
+            # chegou mensagem nova durante a geração: esta resposta é descartada e a da mensagem nova sai com tudo
+            log.info("rajada_reply_discarded", conversation=str(conv["id"])[:8])
+            return
         if result.session_id and result.session_id != conv.get("agent_session_id"):
             await db.execute("UPDATE conversations SET agent_session_id = $2 WHERE id = $1", str(conv["id"]), result.session_id)
         if conv.get("first_response_ms") is None:
