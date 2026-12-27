@@ -244,6 +244,17 @@ def consultoras_config() -> dict[str, Any]:
     return _load_yaml(p) if p.exists() else {}
 
 
+def consultora_por_numero(numero: str | None) -> dict[str, Any] | None:
+    """Consultora da equipe dona desse WhatsApp (só dígitos comparados: "+971 56 135 5998" = "971561355998"). Senão None."""
+    digitos = re.sub(r"\D", "", str(numero or ""))
+    if len(digitos) < 8:
+        return None
+    for c in (consultoras_config() or {}).get("consultoras") or []:
+        if isinstance(c, dict) and re.sub(r"\D", "", str(c.get("whatsapp") or "")) == digitos:
+            return c
+    return None
+
+
 def arquivo_de_sistema(p: Path) -> bool:
     """Lixo do macOS que entra em cópias/tar sem COPYFILE_DISABLE: '._<nome>' (AppleDouble, binário) e '.DS_Store'."""
     return p.name.startswith("._") or p.name == ".DS_Store"
