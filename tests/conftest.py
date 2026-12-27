@@ -38,6 +38,61 @@ def voz_sem_redis(monkeypatch: pytest.MonkeyPatch) -> dict[str, str]:
     return store
 
 
+class RedisRajada:
+    """Dublê em memória do Redis usado por brain/core/rajada.py (lock por conversa, marca de áudio, notas de quem cedeu a vez)."""
+
+    def __init__(self) -> None:
+        self.kv: dict[str, object] = {}
+
+    async def set(self, key: str, value: str, nx: bool = False, ex: int | None = None) -> bool:
+        if nx and key in self.kv:
+            return False
+        self.kv[key] = value
+        return True
+
+    async def get(self, key: str) -> object:
+        return self.kv.get(key)
+
+    async def incr(self, key: str) -> int:
+        self.kv[key] = int(self.kv.get(key) or 0) + 1  # type: ignore[call-overload]
+        return int(self.kv[key])  # type: ignore[call-overload]
+
+    async def decr(self, key: str) -> int:
+        self.kv[key] = int(self.kv.get(key) or 0) - 1  # type: ignore[call-overload]
+        return int(self.kv[key])  # type: ignore[call-overload]
+
+    async def expire(self, key: str, seconds: int) -> bool:
+        return key in self.kv
+
+    async def delete(self, *keys: str) -> int:
+        return sum(1 for k in keys if self.kv.pop(k, None) is not None)
+
+    async def eval(self, script: str, numkeys: int, key: str, token: str) -> int:   # só o _RELEASE_LUA
+        if self.kv.get(key) == token:
+            del self.kv[key]
+            return 1
+        return 0
+
+    async def rpush(self, key: str, *values: str) -> int:
+        lista = self.kv.setdefault(key, [])
+        lista.extend(values)  # type: ignore[union-attr]
+        return len(lista)  # type: ignore[arg-type]
+
+    async def lrange(self, key: str, start: int, end: int) -> list[str]:
+        lista = list(self.kv.get(key) or [])  # type: ignore[call-overload]
+        return lista[start:] if end == -1 else lista[start:end + 1]
+
+
+@pytest.fixture(autouse=True)
+def rajada_sem_redis(monkeypatch: pytest.MonkeyPatch) -> RedisRajada:
+    """Rajada (brain/core/rajada.py) num Redis em memória por teste: o consultor pega o lock da conversa em toda resposta e
+    nenhum teste pode tocar um Redis de verdade."""
+    from brain.core import rajada
+    fake = RedisRajada()
+    monkeypatch.setattr(rajada, "_redis", lambda: fake)
+    return fake
+
+
 @pytest.fixture(autouse=True)
 def voz_sem_rede(monkeypatch: pytest.MonkeyPatch) -> None:
     """Nota de voz sem rede: o roteiro de fala (LLM) não roda (vale o texto_falado) e a ElevenLabs fica sem chave (vai à
