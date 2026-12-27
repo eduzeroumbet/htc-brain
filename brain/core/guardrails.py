@@ -361,6 +361,8 @@ def limitar_itens(text: str, maximo: int = MAX_ITEM_MARKERS) -> str:
 # display_name do lead, o nome do perfil do WhatsApp ou um nome que o cliente escreveu/falou (nome de criança dito pelo
 # cliente também vale). Nome fora disso: o vocativo sai (nunca troca por outro nome).
 _NOME = r"[A-ZÀ-ÖØ-Þ][a-zà-öø-ÿ'’]+"
+# nas regex com re.I o nome continua exigindo inicial maiúscula ("Oi, tudo bem?" não é vocativo "tudo bem")
+_NOME_CS = rf"(?-i:{_NOME})"
 _SAUDACOES_VOC = (r"oi|ol[áa]|bom dia|boa tarde|boa noite|hi|hello|hey|hola|buenos d[íi]as|buenas tardes|buenas noches|"
                   r"buenas|good morning|good afternoon|good evening|dear|querid[ao]|car[ao]|bonjour|hallo|ciao")
 _RECONHECE_VOC = (r"obrigad[ao]|valeu|thanks|thank you|gracias|claro|combinado|entendi|perfeit[ao]|[óo]tim[ao]|que bom|"
@@ -370,8 +372,8 @@ _RECONHECE_VOC = (r"obrigad[ao]|valeu|thanks|thank you|gracias|claro|combinado|e
 _SEGUNDA_PESSOA = re.compile(r"\b(voc[êe]s?|vc|te|tu|teu|tua|seu|sua|contigo|you|your|usted|ustedes|ti|vos|obrigad|"
                              r"bem-vind|welcome|parab[ée]ns|feliz|prazer|pleasure|gusto|encantad)\w*", re.I)
 _VOC_SAUDACAO_RX = re.compile(rf"(?P<g>(?:^|(?<=\n)|(?<=[.!?]\s))[ \t]*(?:{_SAUDACOES_VOC}))(?P<sep>,?[ \t]+)"
-                              rf"(?P<nome>{_NOME}(?:[ \t]+{_NOME})?)(?P<fim>[ \t]*[,!.?…]|[ \t]*$)", re.I | re.M)
-_VOC_RECONHECE_RX = re.compile(rf"(?P<g>\b(?:{_RECONHECE_VOC}))(?P<sep>,[ \t]*|[ \t]+)(?P<nome>{_NOME})(?=[ \t]*[,!.?…]|[ \t]*$)",
+                              rf"(?P<nome>{_NOME_CS}(?:[ \t]+{_NOME_CS})?)(?P<fim>[ \t]*[,!.?…]|[ \t]*$)", re.I | re.M)
+_VOC_RECONHECE_RX = re.compile(rf"(?P<g>\b(?:{_RECONHECE_VOC}))(?P<sep>,[ \t]*|[ \t]+)(?P<nome>{_NOME_CS})(?=[ \t]*[,!.?…]|[ \t]*$)",
                                re.I | re.M)
 _VOC_FIM_RX = re.compile(rf"(?P<antes>(?:^|(?<=[.!?\n]))[^.!?\n]*?),[ \t]*(?P<nome>{_NOME}(?:[ \t]+{_NOME})?)"
                          rf"(?P<fim>[ \t]*[!?.…]|[ \t]*$)", re.M)

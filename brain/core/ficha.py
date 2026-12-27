@@ -168,6 +168,19 @@ def idades_no_texto(texto: str) -> list[int]:
     return out
 
 
+# resposta só com números ("8 e 12", "5, 9", "7") logo depois de a Huda perguntar as idades
+_SO_IDADES_RX = re.compile(r"\s*\d{1,2}(?:\s*(?:,|e|and|y|&|/)\s*\d{1,2})*\s*[.!]?\s*", re.I)
+
+
+def idades_soltas(texto: str) -> list[int]:
+    """A mensagem inteira é uma lista de números ("8 e 12") → idades (0 a 17); senão []. Só vale como resposta à pergunta
+    das idades (mesclar_mensagem com perguntou_idade)."""
+    if not _SO_IDADES_RX.fullmatch(texto or ""):
+        return []
+    nums = [int(n) for n in re.findall(r"\d{1,2}", texto)]
+    return nums if all(n <= IDADE_MAX_CRIANCA for n in nums) else []
+
+
 def fala_de_criancas(texto: str) -> bool:
     return bool(_TERMOS_CRIANCA.search(texto or ""))
 
@@ -286,7 +299,7 @@ def mesclar_mensagem(sheet: dict[str, Any], texto: str, hoje: date, pax_children
                 criancas.append(nova)
         # idade escrita ao lado de uma data de nascimento ("05/05/2012, 14 anos") não conta duas vezes
         texto_sem_datas = _DATA_RX.sub(" ", texto or "") if nascs else texto
-        idades = idades_no_texto(texto_sem_datas)
+        idades = idades_no_texto(texto_sem_datas) or (idades_soltas(texto_sem_datas) if perguntou_idade else [])
         if idades:
             criancas = _completar(criancas, idades, pax_children if pax_children and pax_children >= len(criancas) else None)
         if criancas:

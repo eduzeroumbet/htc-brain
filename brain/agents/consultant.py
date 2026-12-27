@@ -442,6 +442,68 @@ class ConsultantAgent(BaseAgent):
                          voice_lang=(triage.get("language") or lead.get("language") or "pt") if voz else None)
         await self._score_lead(str(lead["id"]), str(conv["id"]))
 
+    @staticmethod
+    async def _salvar_ficha(lead_id: str, sheet: dict[str, Any]) -> None:
+        """Grava leads.trip_sheet (ficha.salvar). Sem a coluna (migração 020 não aplicada) ou banco com erro: só registra no
+        log; o atendimento segue."""
+        try:
+            await ficha.salvar(lead_id, sheet)
+        except Exception as exc:  # noqa: BLE001 — a ficha é apoio; a resposta ao cliente não quebra por ela
+            log.warning("trip_sheet_save_failed", lead=lead_id[:8], error=type(exc).__name__)
+
+    async def _valores_coerentes(self, reply: str, user_prompt: str, market_code: str, conv: dict[str, Any], lead: dict[str, Any],
+                                 sheet: dict[str, Any], history: list[dict[str, Any]], triage: dict[str, Any]) -> str:
+        """Coerência do valor em dinheiro (guardrails.checar_valores) com a ficha e com o último total enviado. Problema →
+        uma nova tentativa com a correção em <notas_sistema> (sem ferramenta com efeito no mundo); total contraditório que
+        persiste (VALORES_CONTRADITORIOS) → as frases com valor saem. O total que vai ao cliente fica na ficha."""
+        lang = triage.get("language") or lead.get("language")
+        cr = ficha.criancas(sheet, lead.get("pax_children"), _ficha_notas(lead.get("notes")).get("idades"))
+        idades = [int(c["age"]) for c in sheet.get("children") or [] if c.get("age") is not None]
+        ultima_sua = next((str(h.get("body") or "") for h in reversed(history) if h.get("direction") == "out"), "")
+        adultos = lead.get("pax_adults") or None
+        criancas_n = cr["total"] or None
+        ultimo = sheet.get("last_total_usd")
+
+        def _checar(txt: str) -> list[str]:
+            return guardrails.checar_valores(txt, adultos=adultos, criancas=criancas_n, idades_faltando=cr["faltam"],
+                                             idade_max_conhecida=max(idades, default=None), ultimo_total=ultimo,
+                                             ultima_sua=ultima_sua)
+
+        problemas = _checar(reply)
+        if problemas:
+            log.warning("reply_values_incoherent", problems=problemas, lead=str(lead["id"])[:8])
+            base = f"{adultos or '?'} adultos, {criancas_n or 0} crianças"
+            correcoes = [guardrails.CORRECAO_VALORES[p].format(base=base, ultimo=ultimo) for p in problemas
+                         if p in guardrails.CORRECAO_VALORES]
+            nota = ("Revise a resposta anterior antes de enviar ao cliente: " + "; ".join(correcoes)
+                    + ". Escreva a resposta completa de novo, já corrigida.")
+            again = await self.run(f"{user_prompt}\n\n{guardrails.system_notes([nota])}", market_code=market_code, trigger="event",
+                                   resume_session=conv.get("agent_session_id"), deny_tools=RISKY_TOOLS)
+            novo = guardrails.strip_internal_notes(again.text.strip()) if again.status == "ok" and again.text else ""
+            novo = "" if not novo or guardrails.is_no_reply(novo) else guardrails.polish_reply(novo)
+            if novo and not guardrails.check_reply(novo):
+                reply, problemas = novo, _checar(novo)
+            if any(p in VALORES_CONTRADITORIOS for p in problemas):
+                log.warning("reply_values_removed", problems=problemas, lead=str(lead["id"])[:8])
+                reply = guardrails.sem_valores(reply, lang)
+        total = guardrails.total_enviado(reply)
+        if total and total != ultimo:
+            nova = ficha.registrar_total(sheet, total, adultos, criancas_n, ficha.noites(sheet), __import__('datetime').date.today())
+            await self._salvar_ficha(str(lead["id"]), nova)
+        return reply
+
+    @staticmethod
+    def _saida_cliente(reply: str, event: dict[str, Any], lead: dict[str, Any], sheet: dict[str, Any],
+                       history: list[dict[str, Any]], triage: dict[str, Any]) -> str:
+        """Filtro final da resposta ao cliente: vocativo com nome que o cliente não deu sai (guardrails.sem_nome_inventado:
+        vale o display_name, o nome do perfil e o que o cliente escreveu) e prazo concreto da equipe vira a frase padrão
+        (guardrails.sem_prazo_equipe; só fica com texto autorizado em config/handoff.yaml → proposal_promise_text)."""
+        lang = triage.get("language") or event.get("language") or lead.get("language")
+        permitidos = guardrails.nomes_permitidos(lead.get("display_name"), event.get("display_name"), event.get("text"),
+                                                 [h.get("body") for h in history if h.get("direction") == "in"])
+        reply = guardrails.sem_nome_inventado(reply, permitidos)
+        return guardrails.sem_prazo_equipe(reply, lang, (handoff_config() or {}).get("proposal_promise_text"))
+
     async def _send(self, event: dict[str, Any], lead: dict[str, Any], conv: dict[str, Any], reply: str, result: AgentResult,
                     voice_lang: str | None = None) -> None:
         """voice_lang = a resposta vai em nota de voz nesse idioma (só WhatsApp; channels._whatsapp_voz). Com voz, o evento
