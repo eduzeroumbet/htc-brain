@@ -131,6 +131,9 @@ class Settings(BaseSettings):
 
     # consumidores do stream inbound (brain/core/orchestrator.py): mensagens de clientes atendidas em paralelo
     inbound_workers: int = Field(8, alias="INBOUND_WORKERS")
+    # rajada de mensagens (brain/core/rajada.py): o cliente mandou 2+ mensagens seguidas → uma resposta só. Janela contada
+    # da última mensagem; áudio ainda em transcrição segura a janela até terminar
+    inbound_debounce_s: float = Field(8.0, alias="INBOUND_DEBOUNCE_SECONDS")
 
     # CEO
     ceo_whatsapp: str = Field("", alias="CEO_WHATSAPP")
@@ -232,6 +235,13 @@ def consent_config() -> dict[str, Any]:
 @lru_cache
 def handoff_config() -> dict[str, Any]:
     return _load_yaml(CONFIG_DIR / "handoff.yaml")
+
+
+@lru_cache
+def consultoras_config() -> dict[str, Any]:
+    """config/consultoras.yaml: consultoras da equipe (marcação de origem das mensagens; não é papel nem permissão)."""
+    p = CONFIG_DIR / "consultoras.yaml"
+    return _load_yaml(p) if p.exists() else {}
 
 
 def arquivo_de_sistema(p: Path) -> bool:

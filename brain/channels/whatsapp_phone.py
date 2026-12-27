@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import binascii
+import contextlib
 import json
 import re
 import secrets
@@ -327,13 +328,28 @@ async def handle_webhook(payload: dict[str, Any]) -> int:
     for item in items:
         if not isinstance(item, dict):
             continue
-        inbound = await normalize(item)
-        if inbound:
-            inbound["transport"] = "phone"          # a resposta volta pelo mesmo WhatsApp (route_phone)
-            await _mark_via_phone(inbound["channel_user_id"])
-            await bus.publish(bus.INBOUND, inbound)
-            n += 1
+        async with _marca_audio(item):   # áudio em transcrição segura a janela da rajada (brain/core/rajada.py)
+            inbound = await normalize(item)
+            if inbound:
+                inbound["transport"] = "phone"          # a resposta volta pelo mesmo WhatsApp (route_phone)
+                await _mark_via_phone(inbound["channel_user_id"])
+                await bus.publish(bus.INBOUND, inbound)
+                n += 1
     return n
+
+
+def _marca_audio(data: dict[str, Any]) -> Any:
+    """Áudio de cliente: marca "em transcrição" até ir para o stream (rajada.audio_em_transcricao). Outros: sem marca."""
+    try:
+        key = data.get("key") or {}
+        message = _unwrap(data.get("message") or {})
+        jid = None if key.get("fromMe") else _sender_jid(key)
+        if jid and not _ignored_jid(jid) and message and _message_type(data, message) == "audioMessage":
+            from brain.core import rajada
+            return rajada.audio_em_transcricao("whatsapp", _digits(jid))
+    except Exception as exc:  # noqa: BLE001 — a marca é só otimização: nunca derruba o inbound
+        log.debug("wa_phone_audio_mark_skipped", error=type(exc).__name__)
+    return contextlib.nullcontext()
 
 
 # ───────────────────────── estado da conexão (tela do dashboard) ─────────────────────────
@@ -626,6 +642,9 @@ async def send(event: dict[str, Any]) -> str | None:
             if str(filename).lower().endswith(".pdf"):
                 body["mimetype"] = "application/pdf"
             ids.append(await _post(c, f"/message/sendMedia/{_instance()}", body))
+        elif event.get("image_url"):   # foto do item do catálogo (catalog.send_item_photos), legenda curta
+            ids.append(await _post(c, f"/message/sendMedia/{_instance()}",
+                                   {"number": to, "mediatype": "image", "media": event["image_url"], "caption": text[:1000]}))
         else:
             for part in split_text(text):
                 ids.append(await _post(c, f"/message/sendText/{_instance()}", {"number": to, "text": part}))
