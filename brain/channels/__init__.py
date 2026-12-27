@@ -13,6 +13,8 @@ Evento inbound padrão (publicado em bus.INBOUND):
 Evento outbound: "purpose": "marketing" para follow-up, campanha e template promocional (exige "lead_id");
 "voice": true (+ "language", "voice_client_msg", "voice_client_name" opcionais) = resposta da Huda em nota de voz no
 WhatsApp (_whatsapp_voz; brain/core/voice.py).
+"image_url" (+ "text" = legenda curta) = foto de item do catálogo (catalog.send_item_photos): imagem no WhatsApp; nos canais
+sem mídia vira texto com a legenda e o link (foto_como_link).
 "session_reply" para resposta de atendimento (livre só dentro da janela aberta pelo cliente); "transactional" ou sem "purpose"
 = transacional (config/consent.yaml: unclassified_purpose). O gate é consent.motivo_bloqueio(event) (RG-CONSENT-001).
 """
@@ -44,7 +46,7 @@ async def _whatsapp_voz(event: dict[str, Any]) -> str | None:
     telefone/Evolution se route_phone, que respeita a marca wa_phone:via:<número>; senão Cloud API). precisa_texto decide
     se o texto escrito vai junto (depois do áudio). Falha no TTS ou no envio do áudio: vai só o texto (a resposta nunca se
     perde). Áudio enviado e o texto falhou: a fila retenta só o texto (o evento sai daqui com voice=False)."""
-    if not event.get("voice") or event.get("template") or event.get("document_url"):
+    if not event.get("voice") or event.get("template") or event.get("document_url") or event.get("image_url"):
         return await whatsapp_send(event)
     text = str(event.get("text") or "")
     to = event.get("channel_user_id") or event.get("to")
@@ -80,12 +82,24 @@ SENDERS = {
     "email": email_ch.send,
     "webchat": webchat.send,
 }
+# canais cujo sender manda imagem por URL ("image_url"); nos outros a foto vira texto com a legenda e o link
+IMAGE_CHANNELS = {"whatsapp"}
+
+
+def foto_como_link(event: dict[str, Any]) -> dict[str, Any]:
+    """Canal sem envio de mídia: a foto do item vai como legenda + link da foto (catalog.send_item_photos)."""
+    if not event.get("image_url") or event.get("channel") in IMAGE_CHANNELS:
+        return event
+    legenda = str(event.get("text") or "").strip()
+    texto = f"{legenda}\n{event['image_url']}" if legenda else str(event["image_url"])
+    return {**{k: v for k, v in event.items() if k != "image_url"}, "text": texto}
 
 
 async def dispatch(event: dict[str, Any]) -> None:
     sender = SENDERS.get(event["channel"])
     if not sender:
         raise ValueError(f"canal sem sender: {event['channel']}")
+    event = foto_como_link(event)
     motivo = await consent.motivo_bloqueio(event)
     if motivo:  # registro só com ids e motivo; nada de telefone, e-mail ou texto da mensagem
         log.warning("marketing_blocked", lead_id=event.get("lead_id"), channel=event["channel"], author=event.get("author"),

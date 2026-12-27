@@ -23,7 +23,8 @@ SCRIPT_LANG = [(re.compile(r"[؀-ۿ]"), "ar"), (re.compile(r"[Ѐ-ӿ]"), "ru"), (
                (re.compile(r"[\u3040-\u30ff]"), "ja"), (re.compile(r"[\uac00-\ud7af]"), "ko"), (re.compile(r"[\u4e00-\u9fff]"), "zh"),
                # italiano antes do português ("quanto costa" não é pt); sem palavras que também são inglês ("voyage", "prix")
                (re.compile(r"\b(ciao|buongiorno|vorrei|grazie|viaggio|prezzo)\b", re.I), "it"),
-               (re.compile(r"\b(olá|ola|você|voce|não|nao|obrigad[oa]?|quero|quanto|viagem|pacote|gostaria|bom dia|boa tarde|roteiro)\b", re.I), "pt"),
+               (re.compile(r"\b(oi|olá|ola|você|voce|não|nao|obrigad[oa]?|quero|quanto|viagem|pacote|gostaria|bom dia|boa tarde|"
+                           r"boa noite|tudo bem|tudo bom|roteiro|português|portugues)\b", re.I), "pt"),
                (re.compile(r"\b(hallo|ich|wir|nicht|möchte|bitte|danke|reise|guten)\b", re.I), "de"),
                (re.compile(r"\b(hola|quiero|quisiera|cuánto|cuanto|cuesta|viaje|gracias|buenos días|buenas|necesito|precio)\b", re.I), "es"),
                (re.compile(r"\b(bonjour|bonsoir|je|nous|voudrais|combien|merci|s'il vous plaît)\b", re.I), "fr")]
@@ -33,6 +34,81 @@ INTL = "INTL"
 PHONE_PREFIX_MARKET = sorted({"55": "BR", "91": "IN", "966": "SA", "971": "SA", "965": "SA", "974": "SA", "973": "SA", "968": "SA",
                               "44": "GB", "7": "RU", "49": "DE", "43": "DE", "41": "DE", "1": "US"}.items(), key=lambda kv: -len(kv[0]))
 PHONE_CHANNELS = ("whatsapp",)   # canal "huda" não gera evento inbound (brain/channels/huda.py só grava leads)
+
+# saudação curta (a mensagem inteira) → idioma. Teste real de 27/12/2026: "Oi" de um +971 foi respondido em árabe porque
+# o palpite caía em "en" e o mercado SA trocava por "ar". Agora o texto decide; o DDI só desempata quando o texto não tem
+# idioma nenhum ("ok", "👍", "?").
+SAUDACOES_IDIOMA: dict[str, str] = {
+    **dict.fromkeys(("oi", "oii", "oie", "olá", "ola", "bom dia", "boa tarde", "boa noite", "tudo bem", "tudo bom",
+                     "oi tudo bem", "olá tudo bem", "ola tudo bem", "oi boa tarde", "oi bom dia", "oi boa noite",
+                     "olá bom dia", "olá boa tarde", "olá boa noite", "obrigado", "obrigada"), "pt"),
+    **dict.fromkeys(("hola", "buenas", "buenos días", "buenos dias", "buenas tardes", "buenas noches", "qué tal", "que tal",
+                     "hola buenas", "gracias"), "es"),
+    **dict.fromkeys(("hi", "hello", "hey", "hiya", "good morning", "good afternoon", "good evening", "hi there",
+                     "hello there", "thanks", "thank you"), "en"),
+    **dict.fromkeys(("مرحبا", "مرحباً", "السلام عليكم", "سلام", "اهلا", "أهلا", "أهلاً", "هلا", "صباح الخير", "مساء الخير"), "ar"),
+    **dict.fromkeys(("привет", "здравствуйте", "добрый день", "добрый вечер", "доброе утро"), "ru"),
+    **dict.fromkeys(("hallo", "guten tag", "guten morgen", "guten abend", "servus", "moin"), "de"),
+    **dict.fromkeys(("bonjour", "bonsoir", "salut", "coucou"), "fr"),
+    **dict.fromkeys(("ciao", "buongiorno", "buonasera", "salve"), "it"),
+    **dict.fromkeys(("namaste", "नमस्ते", "namaskar"), "hi"),
+}
+# pedido explícito de idioma ("Em português por favor", "in English please"): fixa o idioma da conversa
+PEDIDO_IDIOMA = [
+    (re.compile(r"\b(em|in|en|fala|falar|speak|habla|hablar)\s+(portugu[eê]s|portuguese|portugu[eé]s)\b", re.I), "pt"),
+    (re.compile(r"\b(em|in|en|fala|falar|speak|habla|hablar)\s+(ingl[eê]s|english|ingl[eé]s)\b", re.I), "en"),
+    (re.compile(r"\b(em|in|en|fala|falar|speak|habla|hablar)\s+(espanhol|spanish|espa[nñ]ol|castellano)\b", re.I), "es"),
+    (re.compile(r"(\b(em|in|en|speak)\s+(árabe|arabe|arabic)\b|بالعربي|بالعربية)", re.I), "ar"),
+    (re.compile(r"(\b(em|in|en|speak)\s+(russo|russian|ruso)\b|по-русски|на русском)", re.I), "ru"),
+]
+# DDI → (idioma da primeira resposta quando o texto não tem idioma, idioma da linha extra). +971: inglês com uma linha
+# em árabe (Emirados: maioria estrangeira); só árabe não.
+PHONE_PREFIX_LANG = sorted({"971": ("en", "ar"), "55": ("pt", None), "351": ("pt", None), "7": ("ru", None),
+                            "49": ("de", None), "43": ("de", None), "44": ("en", None), "1": ("en", None),
+                            "91": ("en", None), "966": ("ar", None), "965": ("ar", None), "974": ("ar", None),
+                            "973": ("ar", None), "968": ("ar", None), "34": ("es", None)}.items(), key=lambda kv: -len(kv[0]))
+
+
+def _limpa(texto: str) -> str:
+    t = re.sub(r"[^\w\s\u0600-\u06ff\u0400-\u04ff\u0900-\u097f]", " ", (texto or "").lower())
+    return " ".join(t.split())
+
+
+def idioma_saudacao(texto: str) -> str | None:
+    """A mensagem inteira é uma saudação curta conhecida ("Oi", "Bom dia!", "Hola", "مرحبا") → idioma; senão None."""
+    t = _limpa(texto)
+    if not t or len(t) > 30:
+        return None
+    return SAUDACOES_IDIOMA.get(t)
+
+
+def pedido_de_idioma(texto: str) -> str | None:
+    for rx, lang in PEDIDO_IDIOMA:
+        if rx.search(texto or ""):
+            return lang
+    return None
+
+
+def idioma_do_texto(texto: str) -> str | None:
+    """Idioma com evidência no texto (saudação conhecida, escrita, palavras típicas); sem evidência → None."""
+    lang = idioma_saudacao(texto)
+    if lang:
+        return lang
+    for rx, l in SCRIPT_LANG:
+        if rx.search(texto or ""):
+            return l
+    if re.search(r"\b(hi|hello|hey|thanks|thank you|please|i want|i'd like|i would like|how much|we are|good morning)\b",
+                 texto or "", re.I):
+        return "en"
+    return None
+
+
+def idioma_pelo_telefone(number: str | None) -> tuple[str | None, str | None]:
+    """(idioma, idioma da linha extra) pelo DDI, para desempatar quando o texto não tem idioma. Desconhecido → (None, None)."""
+    digits = re.sub(r"\D", "", number or "")
+    if len(digits) < 8:
+        return None, None
+    return next((v for p, v in PHONE_PREFIX_LANG if digits.startswith(p)), (None, None))
 
 
 def market_from_phone(number: str | None) -> str | None:

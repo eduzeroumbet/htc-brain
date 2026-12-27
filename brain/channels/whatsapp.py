@@ -1,6 +1,7 @@
 """WhatsApp Cloud API (Meta). Webhook de entrada + envio (texto, documento, template fora da janela de 24h)."""
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import hmac
 from typing import Any
@@ -72,6 +73,15 @@ async def _language_hint(number: str, transcribe: Any) -> str | None:
         return None
 
 
+def _marca_audio(msg: dict[str, Any]) -> Any:
+    """Áudio: marca o cliente como "em transcrição" até a mensagem ir para o stream (rajada.audio_em_transcricao), para a
+    Huda não responder antes de ouvir. Outros tipos: sem marca."""
+    if msg.get("type") == "audio":
+        from brain.core import rajada
+        return rajada.audio_em_transcricao("whatsapp", msg.get("from"))
+    return contextlib.nullcontext()
+
+
 async def handle_webhook(payload: dict[str, Any]) -> int:
     """Normaliza e publica cada mensagem recebida. Retorna quantas publicou."""
     n = 0
@@ -89,40 +99,41 @@ async def handle_webhook(payload: dict[str, Any]) -> int:
                         category=delivery_failures.CAT_COUNTRY_RESTRICTED, source="webhook", to=msg.get("from"),
                         ref=f"wamid:{msg.get('id')}", wamid=msg.get("id"), error_code=delivery_failures.COUNTRY_RESTRICTED)
                     continue
-                text, media = "", None
-                t = msg.get("type")
-                if t == "text":
-                    text = msg["text"]["body"]
-                elif t == "audio":
-                    media = msg[t].get("id")
-                    from brain.core import transcribe
-                    hint = await _language_hint(msg["from"], transcribe)
-                    transcript = await transcribe.whatsapp_audio_to_text(media, hint)
-                    text = f"[áudio do cliente, transcrito] {transcript}" if transcript else AUDIO_FALLBACK
-                elif t in ("image", "document", "video"):
-                    media = msg[t].get("id")
-                    text = msg[t].get("caption", "") or f"[{t} recebido]"
-                elif t == "interactive":
-                    i = msg["interactive"]
-                    text = (i.get("button_reply") or i.get("list_reply") or {}).get("title", "")
-                elif t == "button":   # resposta rápida de template ("Stop promotions"): o texto do botão é a mensagem do cliente
-                    text = (msg.get("button") or {}).get("text") or (msg.get("button") or {}).get("payload") or "[button]"
-                elif t == "location":
-                    text = f"[location] {msg['location'].get('latitude')},{msg['location'].get('longitude')}"
-                else:
-                    text = f"[{t}]"
-                inbound = {
-                    "channel": "whatsapp", "channel_user_id": msg["from"], "display_name": contacts.get(msg["from"]),
-                    "phone": f"+{msg['from']}", "text": text, "media_url": media, "message_id": msg.get("id"),
-                }
-                if t == "audio":
-                    inbound["audio"] = True   # o cliente falou: a Huda responde em nota de voz (brain/core/voice.py)
-                referral = referral_de_anuncio(msg)
-                if referral:
-                    inbound["referral"] = referral
-                await _clear_via_phone(msg["from"])
-                await bus.publish(bus.INBOUND, inbound)
-                n += 1
+                async with _marca_audio(msg):   # áudio em transcrição segura a janela da rajada (brain/core/rajada.py)
+                    text, media = "", None
+                    t = msg.get("type")
+                    if t == "text":
+                        text = msg["text"]["body"]
+                    elif t == "audio":
+                        media = msg[t].get("id")
+                        from brain.core import transcribe
+                        hint = await _language_hint(msg["from"], transcribe)
+                        transcript = await transcribe.whatsapp_audio_to_text(media, hint)
+                        text = f"[áudio do cliente, transcrito] {transcript}" if transcript else AUDIO_FALLBACK
+                    elif t in ("image", "document", "video"):
+                        media = msg[t].get("id")
+                        text = msg[t].get("caption", "") or f"[{t} recebido]"
+                    elif t == "interactive":
+                        i = msg["interactive"]
+                        text = (i.get("button_reply") or i.get("list_reply") or {}).get("title", "")
+                    elif t == "button":   # resposta rápida de template ("Stop promotions"): o texto do botão é a mensagem do cliente
+                        text = (msg.get("button") or {}).get("text") or (msg.get("button") or {}).get("payload") or "[button]"
+                    elif t == "location":
+                        text = f"[location] {msg['location'].get('latitude')},{msg['location'].get('longitude')}"
+                    else:
+                        text = f"[{t}]"
+                    inbound = {
+                        "channel": "whatsapp", "channel_user_id": msg["from"], "display_name": contacts.get(msg["from"]),
+                        "phone": f"+{msg['from']}", "text": text, "media_url": media, "message_id": msg.get("id"),
+                    }
+                    if t == "audio":
+                        inbound["audio"] = True   # o cliente falou: a Huda responde em nota de voz (brain/core/voice.py)
+                    referral = referral_de_anuncio(msg)
+                    if referral:
+                        inbound["referral"] = referral
+                    await _clear_via_phone(msg["from"])
+                    await bus.publish(bus.INBOUND, inbound)
+                    n += 1
             for status in value.get("statuses", []):
                 if status.get("status") == "failed" and _restricted(status.get("errors")):
                     await delivery_failures.handle_permanent_failure(
@@ -148,6 +159,9 @@ async def send(event: dict[str, Any]) -> str | None:
     elif event.get("document_url"):
         body = {"messaging_product": "whatsapp", "to": to, "type": "document",
                 "document": {"link": event["document_url"], "filename": event.get("filename", "cotacao.pdf"), "caption": event.get("text", "")[:1000]}}
+    elif event.get("image_url"):   # foto do item do catálogo (catalog.send_item_photos), legenda curta
+        body = {"messaging_product": "whatsapp", "to": to, "type": "image",
+                "image": {"link": event["image_url"], "caption": str(event.get("text") or "")[:1000]}}
     else:
         body = {"messaging_product": "whatsapp", "to": to, "type": "text", "text": {"preview_url": True, "body": event["text"][:4096]}}
     async with httpx.AsyncClient(timeout=20, headers=headers) as c:
