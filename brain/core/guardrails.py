@@ -468,8 +468,10 @@ _PRAZO_RX = re.compile(
     r"\s*(?:a\s*\d+\s*)?(?:min(?:uto)?s?|minutes?|h|hs|hrs?|horas?|hours?)\b"
     r"|\b(?:ainda hoje|hoje ainda|hoje mesmo|at[ée] o (?:fim|final) do dia|at[ée] amanh[ãa]|amanh[ãa] cedo|later today|"
     r"by tonight|by tomorrow|by (?:the )?end of (?:the )?day|today|tonight|hoy mismo|m[áa]s tarde hoy|esta noche|"
-    r"ma[ñn]ana temprano|hoje)\b)", re.I)
-_PRAZO_FORTE_RX = re.compile(r"\b(em at[ée]|no m[áa]ximo|within|en menos de|dentro de las? pr[óo]xim)", re.I)
+    r"ma[ñn]ana temprano|hoje)\b"
+    r"|\b(?:dentro do|no) prazo (?:combinado|prometido|informado|de sempre)\b|\bwithin the (?:agreed|promised) (?:time|timeframe)\b"
+    r"|\ben el plazo (?:acordado|prometido)\b)", re.I)
+_PRAZO_FORTE_RX = re.compile(r"\b(em at[ée]|no m[áa]ximo|within|en menos de|dentro de las? pr[óo]xim|prazo combinado|prazo prometido|agreed time|plazo acordado)", re.I)
 _EQUIPE_RX = re.compile(
     r"\b(equipe|time|proposta|or[çc]amento|cota[çc][ãa]o|valores|retorno|resposta|confirma\w*|envi[oa]\w*|mand[oa]\w*|"
     r"retorn\w*|volto|te passo|team|proposal|quote|send|sending|sent|get back|reply|confirm\w*|equipo|propuesta|"

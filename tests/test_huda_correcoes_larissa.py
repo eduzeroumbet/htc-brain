@@ -437,3 +437,12 @@ async def test_mensagem_de_cliente_comum_nao_e_referencia(consultor: dict[str, A
     await ConsultantAgent().handle_inbound(_ev("Oi, quero um roteiro para março", message_id="w1"), dict(TRIAGE))
     (entrada,) = consultor["db"].entradas()
     assert "origem" not in entrada["jev"] and "referencia" not in entrada["jev"]
+
+
+def test_prazo_combinado_inventado_sai():
+    from brain.core import guardrails
+    t = ("O Ferrari World entra no dia de Abu Dhabi. Estou fechando tudo junto com o hotel para os cinco e a proposta "
+         "completa chega ainda dentro do prazo combinado.")
+    r = guardrails.sem_prazo_equipe(t, "pt")
+    assert "prazo combinado" not in r and "Ferrari World" in r
+    assert guardrails.AVISO_PRAZO["pt"] in r
