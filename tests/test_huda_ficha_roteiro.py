@@ -200,7 +200,7 @@ def test_ficha_sinal_de_compra_chama_promise_proposal(mensagem: str) -> None:
     orientacoes = [linha for linha in ficha.splitlines() if linha.startswith("orientação:")]
     assert len(orientacoes) == 1 and ficha.splitlines()[-1] == orientacoes[0]
     assert orientacoes[0].startswith("orientação: sinal de compra: chame promise_proposal NESTA resposta")
-    assert "o mês basta" in orientacoes[0] and "30 minutos" in orientacoes[0] and "webchat" in orientacoes[0]
+    assert "o mês basta" in orientacoes[0] and "sem prometer prazo" in orientacoes[0] and "30 minutos" not in orientacoes[0] and "webchat" in orientacoes[0]
     assert "rascunho de roteiro" not in ficha
     assert "sinal de compra" in _linha(ficha_viagem({}, [], None, mensagem), "orientação:")   # também com a ficha vazia
 

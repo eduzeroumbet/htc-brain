@@ -157,7 +157,7 @@ def _perguntas_feitas(historico: list[dict[str, Any]]) -> int:
 FICHA_PRECO = ("preço: só estimate_usd de trip_options (dizendo a base) ou preço de item do catálogo nesta conversa; nunca faixa "
                "'X a Y' nem valor de cabeça; trip_options indisponível = sem valor, a equipe confirma na proposta")
 FICHA_SINAL_COMPRA = ("orientação: sinal de compra: chame promise_proposal NESTA resposta com o que já sabe (o mês basta, sem pedir "
-                      "semana nem dia exato) e diga o prazo de 30 minutos; contato só se o canal não tiver (webchat: peça e-mail "
+                      "semana nem dia exato) e diga que a equipe envia a proposta, sem prometer prazo nem horário; contato só se o canal não tiver (webchat: peça e-mail "
                       "ou WhatsApp depois de registrar)")
 
 
