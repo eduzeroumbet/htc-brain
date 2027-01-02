@@ -220,7 +220,7 @@ async def _cotar(monkeypatch, itens: list[dict[str, Any]], **extra: Any) -> dict
     from brain.tools import quotes
 
     async def fetch(sql: str, *a: Any) -> list[dict[str, Any]]:
-        return [{"id": "i1", "name": "Safari", "sell_price_usd": 100, "net_price_usd": 60, "seasonality": {}, "price_basis": "per_person"}]
+        return [{"id": "i1", "sku": "i1", "name": "Safari", "sell_price_usd": 100, "net_price_usd": 60, "seasonality": {}, "price_basis": "per_person"}]
 
     async def fetchrow(sql: str, *a: Any) -> dict[str, Any]:
         return {"id": "q1"}
