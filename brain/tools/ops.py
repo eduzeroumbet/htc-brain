@@ -47,7 +47,7 @@ async def bookings_to_confirm(args: dict[str, Any]) -> dict[str, Any]:
     return ok(rows)
 
 
-@tool("record_supplier_confirmation", "Registra confirmação de um item pelo fornecedor (ou falha). Quando todos os itens confirmam, a reserva vira 'confirmed'.", {"booking_id": str, "catalog_item_id": str, "confirmed": bool, "supplier_ref": str, "note": str})
+@tool("record_supplier_confirmation", "Registra confirmação de um item pelo fornecedor (ou falha). Quando todos os itens confirmam, a reserva vira 'confirmed'. catalog_item_id = o da linha da reserva (ou o sku, se a linha não tiver id).", {"booking_id": str, "catalog_item_id": str, "confirmed": bool, "supplier_ref": str, "note": str})
 async def record_supplier_confirmation(args: dict[str, Any]) -> dict[str, Any]:
     # leitura e gravação na mesma transação com a linha travada: duas confirmações simultâneas de itens diferentes liam o
     # mesmo array e a segunda apagava a primeira; e confirmação atrasada reabria reserva cancelada/encerrada
@@ -60,7 +60,8 @@ async def record_supplier_confirmation(args: dict[str, Any]) -> dict[str, Any]:
         confs = [c for c in (b["supplier_confirmations"] or []) if c.get("catalog_item_id") != args["catalog_item_id"]]
         confs.append({"catalog_item_id": args["catalog_item_id"], "confirmed": bool(args.get("confirmed")),
                       "supplier_ref": args.get("supplier_ref"), "note": args.get("note")})
-        all_ok = all(any(c["catalog_item_id"] == i["catalog_item_id"] and c["confirmed"] for c in confs) for i in b["items"])
+        # item da cotação vindo só do HTC OS tem catalog_item_id nulo e é identificado pelo sku (code do HTC OS)
+        all_ok = all(any(c["catalog_item_id"] == (i.get("catalog_item_id") or i.get("sku")) and c["confirmed"] for c in confs) for i in b["items"])
         # viagem em andamento: o registro do fornecedor entra, mas o status não volta para confirming/confirmed
         status = "in_trip" if b["status"] == "in_trip" else "confirmed" if all_ok else "confirming"
         await con.execute("UPDATE bookings SET supplier_confirmations = $2, status = $3, confirmed_at = CASE WHEN $3 = 'confirmed' THEN coalesce(confirmed_at, now()) ELSE confirmed_at END, updated_at = now() WHERE id = $1", args["booking_id"], confs, status)

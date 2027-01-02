@@ -9,7 +9,8 @@ import httpx
 
 from brain.core import db
 from brain.settings import agency_config, get_settings, market
-from brain.tools import create_sdk_mcp_server, err, ok, tool
+from brain.integrations import htc_os
+from brain.tools import catalog, create_sdk_mcp_server, err, ok, tool
 
 SERVER = "quotes"
 
@@ -47,7 +48,68 @@ async def _quote_for_request(proposal_request_id: str) -> dict[str, Any]:
                "note": "Já existe cotação para esta solicitação; use este quote_id."})
 
 
-@tool("build_quote", "Cria uma cotação a partir de itens do catálogo. items = [{catalog_item_id, qty, date}]. discount_pct até o limite autônomo; acima disso a cotação fica 'draft' aguardando aprovação. No balcão, passe proposal_request_id: uma única cotação por solicitação (se já existir, devolve a mesma). Retorna totais em USD e na moeda do mercado, margem e id.", {"lead_id": str, "market_code": str, "title": str, "items": list, "discount_pct": float, "proposal_request_id": str})
+def _e_uuid(valor: Any) -> bool:
+    try:
+        uuid.UUID(str(valor))
+    except (TypeError, ValueError, AttributeError):
+        return False
+    return True
+
+
+def _sem_preco(ref: Any) -> dict[str, Any]:
+    return err(f"item {ref} sem preço no catálogo: passe a proposta para a equipe")
+
+
+def _preco_htc_os(item: dict[str, Any], variante: Any) -> tuple[Any, Any, str | None] | None:
+    """(preço de venda USD, price_basis, rótulo da variação) do item já passado por catalog._do_htc_os.
+    Com variant_sku usa o preço dessa variação (None = variação não existe); sem ela, o preço do item."""
+    if variante:
+        v = next((v for v in item.get("variants") or [] if str(v.get("sku")) == str(variante)), None)
+        if v is None:
+            return None
+        return v.get("sell_price_usd"), v.get("price_basis") or item.get("price_basis"), v.get("label")
+    return item.get("sell_price_usd"), item.get("price_basis"), None
+
+
+def _preco_valido(valor: Any) -> float | None:
+    try:
+        p = float(valor)
+    except (TypeError, ValueError):
+        return None
+    return p if p > 0 and p == p else None
+
+
+async def _itens_do_catalogo(refs: list[str]) -> tuple[dict[str, dict[str, Any]], dict[str, Any] | None]:
+    """catalog_item_id → {"local": linha do catalog_items} ou {"htc_os": item de catalog._do_htc_os}.
+    Aceita o uuid do catalog_items ou o code/sku devolvido pelo search_catalog: primeiro catalog_items ativo (id ou sku);
+    o code que não estiver lá vem do HTC OS (mesma integração do get_item). Inexistente → (…, err()); nunca estoura SQL."""
+    uuids = [r for r in refs if _e_uuid(r)]
+    rows = await db.fetch(
+        """SELECT id, sku, name, sell_price_usd, net_price_usd, seasonality, price_basis FROM catalog_items
+           WHERE active AND (id = ANY($1::uuid[]) OR sku = ANY($2::text[]))""", uuids, refs)
+    by_id = {str(r["id"]): r for r in rows}
+    by_sku = {str(r["sku"]): r for r in rows if r.get("sku")}
+    itens: dict[str, dict[str, Any]] = {}
+    for ref in dict.fromkeys(refs):
+        r = by_id.get(ref) or by_sku.get(ref)
+        if r is not None:
+            itens[ref] = {"local": r}
+            continue
+        remoto = await htc_os.catalogo_item(ref) if not _e_uuid(ref) and htc_os.enabled() else None
+        if not remoto:
+            return {}, err(f"item {ref} não existe no catálogo: use o id ou o code/sku devolvido pelo search_catalog; nunca invente preço")
+        itens[ref] = {"htc_os": catalog._do_htc_os(remoto, "pt")}
+    return itens, None
+
+
+def _fora_de_temporada(item: dict[str, Any], dia: Any) -> bool:
+    if not dia:
+        return False
+    de, ate = item.get("season_from"), item.get("season_to")
+    return bool((de and str(dia) < str(de)) or (ate and str(dia) > str(ate)))
+
+
+@tool("build_quote", "Cria uma cotação a partir de itens do catálogo. items = [{catalog_item_id, qty, date, variant_sku}]: catalog_item_id aceita o id ou o code/sku devolvido pelo search_catalog/get_item (ex.: HTL00102); variant_sku (opcional) = sku da variação escolhida, obrigatório quando o item só tem preço nas variants. Item sem preço no catálogo não é cotado. discount_pct até o limite autônomo; acima disso a cotação fica 'draft' aguardando aprovação. No balcão, passe proposal_request_id: uma única cotação por solicitação (se já existir, devolve a mesma). Retorna totais em USD e na moeda do mercado, margem e id.", {"lead_id": str, "market_code": str, "title": str, "items": list, "discount_pct": float, "proposal_request_id": str})
 async def build_quote(args: dict[str, Any]) -> dict[str, Any]:
     items_in = args.get("items") or []
     if not items_in:
@@ -55,15 +117,15 @@ async def build_quote(args: dict[str, Any]) -> dict[str, Any]:
     prid = args.get("proposal_request_id") or None
     if prid and await db.fetchrow("SELECT 1 FROM quotes WHERE proposal_request_id = $1", prid):
         return await _quote_for_request(prid)
-    ids = [i["catalog_item_id"] for i in items_in]
-    rows = await db.fetch("SELECT id, name, sell_price_usd, net_price_usd, seasonality, price_basis FROM catalog_items WHERE id = ANY($1::uuid[]) AND active", ids)
-    by_id = {str(r["id"]): r for r in rows}
-    if len(by_id) != len(set(ids)):
-        return err("um ou mais itens não existem no catálogo ativo — nunca invente preço")
+    refs = [str((i or {}).get("catalog_item_id") or "").strip() if isinstance(i, dict) else "" for i in items_in]
+    if not all(refs):
+        return err("item sem catalog_item_id: use o id ou o code/sku devolvido pelo search_catalog")
+    by_ref, erro = await _itens_do_catalogo(refs)
+    if erro:
+        return erro
 
-    lines, subtotal, net_total = [], 0.0, 0.0
-    for it in items_in:
-        r = by_id[str(it["catalog_item_id"])]
+    lines, subtotal, net_total, net_conhecido = [], 0.0, 0.0, True
+    for ref, it in zip(refs, items_in):
         # quantidade negativa abatia do subtotal sem passar pelo controle de desconto; 0 virava 1 e 2.9 virava 2 sem aviso.
         # Só o campo ausente vale 1.
         qty = it.get("qty")
@@ -72,17 +134,42 @@ async def build_quote(args: dict[str, Any]) -> dict[str, Any]:
             qty = int(qty)
         if isinstance(qty, bool) or not isinstance(qty, int) or qty < 1:
             return err("quantidade inválida: use um número inteiro, 1 ou mais, em cada item")
-        mult = 1.0
-        for rng, m in (r["seasonality"] or {}).items():
-            a, b = rng.split("/")
-            if it.get("date") and a <= it["date"] <= b:
-                mult = float(m)
-        unit_sell = round(float(r["sell_price_usd"]) * mult, 2)
-        unit_net = round(float(r["net_price_usd"]) * mult, 2)
+        achado = by_ref[ref]
+        if "local" in achado:
+            r = achado["local"]
+            if _preco_valido(r["sell_price_usd"]) is None:
+                return _sem_preco(ref)
+            mult = 1.0
+            for rng, m in (r["seasonality"] or {}).items():
+                a, b = rng.split("/")
+                if it.get("date") and a <= it["date"] <= b:
+                    mult = float(m)
+            unit_sell = round(float(r["sell_price_usd"]) * mult, 2)
+            unit_net = round(float(r["net_price_usd"]) * mult, 2)
+            net_total += unit_net * qty
+            lines.append({"catalog_item_id": str(r["id"]), "sku": r.get("sku"), "name": r["name"], "qty": qty, "date": it.get("date"),
+                          "unit_sell_usd": unit_sell, "unit_net_usd": unit_net, "price_basis": r["price_basis"]})
+        else:
+            # item só no HTC OS: preço de venda em USD já com markup (como no search_catalog/get_item); custo não vem → net nulo
+            item = achado["htc_os"]
+            if _fora_de_temporada(item, it.get("date")):
+                return err(f"item {ref} fora de temporada em {it.get('date')}: escolha outra data ou outro item")
+            variante = it.get("variant_sku") or None
+            achou_preco = _preco_htc_os(item, variante)
+            if achou_preco is None:
+                return err(f"variação {variante} não existe no item {ref}: use um sku de variants devolvido pelo search_catalog/get_item")
+            preco, basis, rotulo = achou_preco
+            unit = _preco_valido(preco)
+            if unit is None:
+                if not variante and any(_preco_valido(v.get("sell_price_usd")) for v in item.get("variants") or []):
+                    return err(f"item {ref} tem preço por variação: passe variant_sku com o sku da variação escolhida")
+                return _sem_preco(ref)
+            unit_sell, net_conhecido = round(unit, 2), False
+            lines.append({"catalog_item_id": None, "sku": item.get("sku") or ref, "variant_sku": variante,
+                          "name": f"{item.get('name') or ref} — {rotulo}" if rotulo else (item.get("name") or ref),
+                          "qty": qty, "date": it.get("date"), "unit_sell_usd": unit_sell, "unit_net_usd": None,
+                          "price_basis": basis, "source": catalog.FONTE_HTC_OS})
         subtotal += unit_sell * qty
-        net_total += unit_net * qty
-        lines.append({"catalog_item_id": str(r["id"]), "name": r["name"], "qty": qty, "date": it.get("date"),
-                      "unit_sell_usd": unit_sell, "unit_net_usd": unit_net, "price_basis": r["price_basis"]})
 
     disc = float(args.get("discount_pct") or 0)
     if not 0 <= disc <= 100:   # desconto negativo saía como 'sent' com total acima do subtotal
@@ -95,8 +182,9 @@ async def build_quote(args: dict[str, Any]) -> dict[str, Any]:
         status, approved_by = "draft", None  # CEO-agente decide por regra (margem > 12%)
 
     total = round(subtotal * (1 - disc / 100), 2)
-    margin = round(total - net_total, 2)
-    margin_pct = round(margin / total * 100, 2) if total else 0.0
+    # item do HTC OS não traz custo: margem desconhecida (nula), nunca estimada
+    margin = round(total - net_total, 2) if net_conhecido else None
+    margin_pct = (round(margin / total * 100, 2) if total else 0.0) if margin is not None else None
     mk = market(args["market_code"])
     cur = mk["currency"]
     rate = await fx(cur)
@@ -118,7 +206,8 @@ async def build_quote(args: dict[str, Any]) -> dict[str, Any]:
         await db.execute(
             """INSERT INTO decisions (kind, context, recommendation, requested_by, amount_usd, market_code)
                VALUES ('discount', $1, $2, 'ai:consultant', $3, $4)""",
-            f"Cotação {quote_id} com desconto de {disc}% (margem {margin_pct}%)",
+            f"Cotação {quote_id} com desconto de {disc}% "
+            + (f"(margem {margin_pct}%)" if margin_pct is not None else "(margem desconhecida: item do HTC OS sem custo)"),
             "Aprovar se margem >= 12% e lead com datas confirmadas", total, args["market_code"],
         )
     await db.execute("UPDATE leads SET stage = 'quoted' WHERE id = $1 AND stage IN ('new','qualifying','qualified')", args["lead_id"])
@@ -175,14 +264,16 @@ async def accept_quote(args: dict[str, Any]) -> dict[str, Any]:
     dates = [i["date"] for i in q["items"] if i.get("date")]
     start, end = (min(dates), max(dates)) if dates else (None, None)
     ref = f"DXB-{date.today().year}-{uuid.uuid4().hex[:6].upper()}"
-    net = sum(float(i["unit_net_usd"]) * int(i["qty"]) for i in q["items"])
+    # item vindo só do HTC OS não tem custo (unit_net_usd nulo): custo e margem da reserva ficam nulos, nunca estimados
+    nets = [i.get("unit_net_usd") for i in q["items"]]
+    net = round(sum(float(n) * int(i["qty"]) for n, i in zip(nets, q["items"])), 2) if all(n is not None for n in nets) else None
     autonomy = agency_config()["autonomy"]
     row = await db.fetchrow(
         """INSERT INTO bookings (ref, lead_id, quote_id, market_code, travel_start, travel_end, items, total_usd, net_cost_usd, margin_usd, pii_purge_after)
            VALUES ($1,$2,$3,$4,$5::text::date,$6::text::date,$7,$8,$9,$10, ($6::text::date + $11::int))
            ON CONFLICT DO NOTHING RETURNING id, ref""",
-        ref, q["lead_id"], q["id"], q["market_code"], start, end, q["items"], q["total_usd"], round(net, 2),
-        round(float(q["total_usd"]) - net, 2), get_settings().pii_retention_days_after_trip,
+        ref, q["lead_id"], q["id"], q["market_code"], start, end, q["items"], q["total_usd"], net,
+        round(float(q["total_usd"]) - net, 2) if net is not None else None, get_settings().pii_retention_days_after_trip,
     )
     if row is None:  # outro aceite criou a reserva desta cotação no mesmo instante (índice único da migração 017)
         ja = await db.fetchrow("SELECT id, ref FROM bookings WHERE quote_id = $1 ORDER BY created_at LIMIT 1", q["id"])
