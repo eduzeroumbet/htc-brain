@@ -81,24 +81,31 @@ def _preco_valido(valor: Any) -> float | None:
 
 async def _itens_do_catalogo(refs: list[str]) -> tuple[dict[str, dict[str, Any]], dict[str, Any] | None]:
     """catalog_item_id → {"local": linha do catalog_items} ou {"htc_os": item de catalog._do_htc_os}.
-    Aceita o uuid do catalog_items ou o code/sku devolvido pelo search_catalog: primeiro catalog_items ativo (id ou sku);
-    o code que não estiver lá vem do HTC OS (mesma integração do get_item). Inexistente → (…, err()); nunca estoura SQL."""
-    uuids = [r for r in refs if _e_uuid(r)]
+    Aceita o uuid do catalog_items ou o code/sku devolvido pelo search_catalog. uuid → catalog_items ativo por id.
+    code/sku → primeiro o HTC OS (fonte única de catálogo e preço; mesma integração do get_item); só com o HTC OS desligado
+    ou sem o item cai no catalog_items ativo por sku (defasado). Inexistente → (…, err()); nunca estoura SQL."""
+    unicos = list(dict.fromkeys(refs))
+    itens: dict[str, dict[str, Any]] = {}
+    if htc_os.enabled():
+        for ref in unicos:
+            if not _e_uuid(ref):
+                remoto = await htc_os.catalogo_item(ref)
+                if remoto:
+                    itens[ref] = {"htc_os": catalog._do_htc_os(remoto, "pt")}
+    uuids = [r for r in unicos if _e_uuid(r)]
+    skus = [r for r in unicos if not _e_uuid(r) and r not in itens]
     rows = await db.fetch(
         """SELECT id, sku, name, sell_price_usd, net_price_usd, seasonality, price_basis FROM catalog_items
-           WHERE active AND (id = ANY($1::uuid[]) OR sku = ANY($2::text[]))""", uuids, refs)
+           WHERE active AND (id = ANY($1::uuid[]) OR sku = ANY($2::text[]))""", uuids, skus) if uuids or skus else []
     by_id = {str(r["id"]): r for r in rows}
     by_sku = {str(r["sku"]): r for r in rows if r.get("sku")}
-    itens: dict[str, dict[str, Any]] = {}
-    for ref in dict.fromkeys(refs):
-        r = by_id.get(ref) or by_sku.get(ref)
-        if r is not None:
-            itens[ref] = {"local": r}
+    for ref in unicos:
+        if ref in itens:
             continue
-        remoto = await htc_os.catalogo_item(ref) if not _e_uuid(ref) and htc_os.enabled() else None
-        if not remoto:
+        r = by_id.get(ref) if _e_uuid(ref) else by_sku.get(ref)
+        if r is None:
             return {}, err(f"item {ref} não existe no catálogo: use o id ou o code/sku devolvido pelo search_catalog; nunca invente preço")
-        itens[ref] = {"htc_os": catalog._do_htc_os(remoto, "pt")}
+        itens[ref] = {"local": r}
     return itens, None
 
 

@@ -10,7 +10,7 @@ from typing import Any
 
 import pytest
 
-from brain.tools import call_tool, ops, quotes
+from brain.tools import call_tool, ops, quotes, resolution
 
 UUID_LOCAL = "6f1c2a9e-3b4d-4e5f-8a7b-9c0d1e2f3a4b"
 LOCAL = {"id": UUID_LOCAL, "sku": "LOC-001", "name": "Safari no deserto", "sell_price_usd": 100, "net_price_usd": 60,
@@ -79,11 +79,28 @@ async def test_uuid_do_catalogo_local_como_antes(cenario) -> None:
     assert cenario["htc"] == []
 
 
-async def test_sku_local_sem_ir_ao_htc_os(cenario) -> None:
+async def test_sku_fora_do_htc_os_cai_no_local(cenario) -> None:
     out = await _cotar([{"catalog_item_id": "LOC-001"}])
     linha = out["lines"][0]
     assert linha["catalog_item_id"] == UUID_LOCAL and linha["sku"] == "LOC-001" and out["total_usd"] == 100
-    assert cenario["sql"][0][1] == ([], ["LOC-001"]) and cenario["htc"] == []
+    assert cenario["htc"] == ["LOC-001"] and cenario["sql"][0][1] == ([], ["LOC-001"])   # HTC OS primeiro, local depois
+
+
+async def test_mesmo_sku_nos_dois_usa_preco_do_htc_os(cenario, monkeypatch) -> None:
+    # catalog_items local defasado: mesmo sku com outro preço; vale o do HTC OS e o local nem é consultado
+    monkeypatch.setitem(HTC, "LOC-001", {"code": "LOC-001", "type": "tour", "title_pt": "Safari no deserto", "price_usd": 130,
+                                         "pricing": "per_person"})
+    out = await _cotar([{"catalog_item_id": "LOC-001", "qty": 2}])
+    linha = out["lines"][0]
+    assert linha["unit_sell_usd"] == 130 and linha["source"] == "htc_os" and linha["catalog_item_id"] is None
+    assert out["subtotal_usd"] == 260 and cenario["sql"] == []
+
+
+async def test_htc_os_desligado_cai_no_local(cenario, monkeypatch) -> None:
+    monkeypatch.setitem(HTC, "LOC-001", {"code": "LOC-001", "price_usd": 130})
+    cenario["enabled"] = False
+    out = await _cotar([{"catalog_item_id": "LOC-001"}])
+    assert out["lines"][0]["catalog_item_id"] == UUID_LOCAL and out["total_usd"] == 100 and cenario["htc"] == []
 
 
 async def test_code_so_no_htc_os_usa_preco_de_venda_e_guarda_code(cenario) -> None:
@@ -100,7 +117,8 @@ async def test_code_so_no_htc_os_usa_preco_de_venda_e_guarda_code(cenario) -> No
 
 async def test_mistura_uuid_sku_e_code(cenario) -> None:
     out = await _cotar([{"catalog_item_id": UUID_LOCAL}, {"catalog_item_id": "LOC-001"}, {"catalog_item_id": "HTL00102"}])
-    assert out["subtotal_usd"] == 650 and cenario["htc"] == ["HTL00102"]
+    assert out["subtotal_usd"] == 650 and cenario["htc"] == ["LOC-001", "HTL00102"]
+    assert cenario["sql"][0][1] == ([UUID_LOCAL], ["LOC-001"])      # HTL00102 veio do HTC OS: não vai ao catalog_items
 
 
 async def test_code_com_preco_so_nas_variacoes(cenario) -> None:
@@ -202,3 +220,30 @@ async def test_confirmacao_de_fornecedor_pelo_sku_da_linha(monkeypatch) -> None:
     monkeypatch.setattr(ops.db, "pool", pool)
     out = _out(await call_tool(ops.record_supplier_confirmation, {"booking_id": "b1", "catalog_item_id": "HTL00102", "confirmed": True}))
     assert out["status"] == "confirmed"
+
+
+@pytest.mark.parametrize("ref, achado, id_gravado, sku_gravado", [
+    ("HTL00102", None, None, "HTL00102"),                        # só no HTC OS: uuid NULL, code em issuances.sku
+    ("LOC-001", {"id": UUID_LOCAL}, UUID_LOCAL, "LOC-001"),      # sku com uuid local: grava o uuid
+    (UUID_LOCAL, None, UUID_LOCAL, None),                        # uuid: como antes
+])
+async def test_emissao_com_code_do_htc_os_nao_estoura_sql(monkeypatch, ref, achado, id_gravado, sku_gravado) -> None:
+    st: dict[str, Any] = {"select": []}
+
+    async def fetchrow(sql: str, *a: Any) -> dict[str, Any] | None:
+        if "FROM catalog_items" in sql:
+            st["select"].append(a)
+            return achado
+        if sql.lstrip().startswith("INSERT INTO issuances"):
+            st["sql"], st["args"] = sql, a
+            return {"id": "i1"}
+        return None
+
+    monkeypatch.setattr(resolution.db, "fetchrow", fetchrow)
+    out = _out(await call_tool(resolution.request_issuance, {"booking_id": "b1", "catalog_item_id": ref, "kind": "voucher",
+                                                            "provider": "direct", "service_date": "2027-02-01"}))
+    assert out["issuance_id"] == "i1"
+    colunas = st["sql"].split("(", 1)[1].split(")", 1)[0].replace(" ", "").split(",")
+    gravado = dict(zip(colunas, st["args"]))
+    assert gravado["catalog_item_id"] == id_gravado and gravado.get("sku") == sku_gravado
+    assert st["select"] == ([] if sku_gravado is None else [(ref,)])   # uuid não é procurado por sku
