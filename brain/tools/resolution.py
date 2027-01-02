@@ -8,6 +8,7 @@ envia a programação pelo WhatsApp de campo. O Jev calibra a severidade.
 from __future__ import annotations
 
 import os
+import uuid
 from datetime import date, datetime, timedelta
 from typing import Any
 
@@ -96,11 +97,29 @@ async def staff_schedule_for_date(args: dict[str, Any]) -> dict[str, Any]:
 
 # ───────────── Emissões ─────────────
 
+def _e_uuid(valor: Any) -> bool:
+    try:
+        uuid.UUID(str(valor))
+    except (TypeError, ValueError, AttributeError):
+        return False
+    return True
+
+
 @tool("request_issuance", "Registra pedido de emissão (ticket|voucher|air|insurance|esim|visa) para um item da reserva no provedor da prioridade HCTE (emaar_portal → turning_point/connect_world → elevate → gds). Sem API ligada, devolve o passo manual/e-mail a executar e deixa 'requested'.", {"booking_id": str, "catalog_item_id": str, "kind": str, "provider": str, "pax_count": int, "service_date": str})
 async def request_issuance(args: dict[str, Any]) -> dict[str, Any]:
-    row = await db.fetchrow(
-        """INSERT INTO issuances (booking_id, catalog_item_id, kind, provider, pax_count, service_date) VALUES ($1,$2,$3,$4,$5,$6) RETURNING id""",
-        args["booking_id"], args.get("catalog_item_id"), args["kind"], args.get("provider"), args.get("pax_count"), date.fromisoformat(args["service_date"]) if args.get("service_date") else None)
+    service_date = date.fromisoformat(args["service_date"]) if args.get("service_date") else None
+    ref = str(args.get("catalog_item_id") or "").strip() or None
+    if ref is None or _e_uuid(ref):
+        row = await db.fetchrow(
+            """INSERT INTO issuances (booking_id, catalog_item_id, kind, provider, pax_count, service_date) VALUES ($1,$2,$3,$4,$5,$6) RETURNING id""",
+            args["booking_id"], ref, args["kind"], args.get("provider"), args.get("pax_count"), service_date)
+    else:
+        # code/sku (item do HTC OS): catalog_item_id é uuid com FK para catalog_items. Usa o uuid local do mesmo sku quando
+        # existir; senão grava NULL (a coluna aceita) e o code fica em issuances.sku (migração 021).
+        local = await db.fetchrow("SELECT id FROM catalog_items WHERE sku = $1 ORDER BY active DESC LIMIT 1", ref)
+        row = await db.fetchrow(
+            """INSERT INTO issuances (booking_id, catalog_item_id, sku, kind, provider, pax_count, service_date) VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING id""",
+            args["booking_id"], local["id"] if local else None, ref, args["kind"], args.get("provider"), args.get("pax_count"), service_date)
     api_env = {"emaar_portal": "SUPPLIER_EMAAR_USER", "turning_point": "SUPPLIER_TURNINGPOINT_USER", "connect_world": "SUPPLIER_CONNECTWORLD_USER", "elevate": "SUPPLIER_ELEVATE_USER"}.get(args.get("provider") or "")
     automated = bool(api_env and os.getenv(api_env))
     return ok({"issuance_id": str(row["id"]), "status": "requested", "automated": automated,  # type: ignore[index]
